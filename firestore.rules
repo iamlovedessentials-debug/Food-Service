@@ -1,0 +1,630 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidImgStr(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (val == '' || val.matches('^(/src/assets/|https?://|data:image/(jpeg|jpg|png|webp);base64,).*'));
+    }
+
+    function isOptImgStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || isValidImgStr(data[field], maxLen);
+    }
+
+    function isSection(val) {
+      return val in ['Bread and Donut', 'Cake', 'Pastry', 'Hot Food', 'Food Service Management'];
+    }
+
+    function isSalesSection(val) {
+      return val in ['Bakery', 'Hot Food'];
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAuthenticated() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true
+        || request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email.lower() == 'iamloved.essentials@gmail.com';
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() && exists(userDocPath());
+    }
+
+    function getUserData() {
+      return get(userDocPath()).data;
+    }
+
+    function userRole() {
+      return hasUserDoc() ? getUserData().role : 'employee';
+    }
+
+    function isActiveUser() {
+      return isBootstrappedAdmin() || (hasUserDoc() && getUserData().isActive == true);
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isActiveUser() && userRole() == 'admin');
+    }
+
+    function isManager() {
+      return isAdmin() || (isActiveUser() && userRole() == 'department_manager');
+    }
+
+    function isSupervisor() {
+      return isManager() || (isActiveUser() && userRole() == 'supervisor');
+    }
+
+    function canAccessEvaluations() {
+      return isManager() || (isActiveUser() && userRole() == 'supervisor' && getUserData().canAccessEvaluations == true);
+    }
+
+    function isValidRole(val) {
+      return val in ['admin', 'department_manager', 'supervisor', 'employee'];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'departmentSection', 'canAccessEvaluations', 'isActive'])
+        && data.keys().hasOnly(['uid', 'userId', 'email', 'displayName', 'photoUrl', 'role', 'departmentSection', 'employeeId', 'canAccessEvaluations', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('userId' in data) || data.userId == null || data.userId == '' || (data.userId is string && data.userId.size() >= 3 && data.userId.size() <= 32 && data.userId.matches('^[a-z0-9._-]+$')))
+        && isStr(data.email, 3, 200)
+        && isStr(data.displayName, 1, 120)
+        && isOptStr(data, 'photoUrl', 500)
+        && isValidRole(data.role)
+        && isSection(data.departmentSection)
+        && isOptStr(data, 'employeeId', 64)
+        && data.canAccessEvaluations is bool
+        && data.isActive is bool;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['id', 'name', 'code', 'isActive'])
+        && data.keys().hasOnly(['id', 'name', 'code', 'description', 'dailyBudgetDefault', 'isActive'])
+        && isValidId(data.id)
+        && isStr(data.name, 1, 80)
+        && isStr(data.code, 1, 20)
+        && isOptStr(data, 'description', 300)
+        && (!('dailyBudgetDefault' in data) || (data.dailyBudgetDefault is number && data.dailyBudgetDefault >= 0))
+        && data.isActive is bool;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['employeeCode', 'fullName', 'gender', 'jobPosition', 'departmentSection', 'startDate', 'employmentStatus', 'isActive', 'isDemo'])
+        && data.keys().hasOnly(['employeeCode', 'fullName', 'photoUrl', 'gender', 'dateOfBirth', 'phone', 'email', 'address', 'jobPosition', 'departmentSection', 'startDate', 'employmentStatus', 'supervisorId', 'supervisorName', 'emergencyContact', 'notes', 'linkedUserId', 'isActive', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.fullName, 1, 120)
+        && isOptStr(data, 'photoUrl', 120000)
+        && (!('photoUrl' in data) || data.photoUrl == null || data.photoUrl == '' || data.photoUrl.matches('^(/src/assets/|https?://|data:image/(jpeg|jpg|png|webp);base64,).*'))
+        && (data.gender in ['Laki-laki', 'Perempuan'])
+        && isOptStr(data, 'dateOfBirth', 20)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 200)
+        && isOptStr(data, 'address', 400)
+        && isStr(data.jobPosition, 1, 100)
+        && isSection(data.departmentSection)
+        && isStr(data.startDate, 4, 20)
+        && (data.employmentStatus in ['Tetap', 'Kontrak', 'Harian', 'Nonaktif'])
+        && isOptStr(data, 'supervisorId', 128)
+        && isOptStr(data, 'supervisorName', 120)
+        && isOptStr(data, 'emergencyContact', 180)
+        && isOptStr(data, 'notes', 1000)
+        && isOptStr(data, 'linkedUserId', 128)
+        && data.isActive is bool
+        && data.isDemo is bool;
+    }
+
+    function isValidOrgPosition(data) {
+      return data.keys().hasAll(['title', 'employeeName', 'departmentSection', 'level', 'sortOrder', 'isDemo'])
+        && data.keys().hasOnly(['title', 'employeeId', 'employeeName', 'photoUrl', 'departmentSection', 'parentPositionId', 'level', 'sortOrder', 'isDemo'])
+        && isStr(data.title, 1, 100)
+        && isOptStr(data, 'employeeId', 128)
+        && isStr(data.employeeName, 1, 120)
+        && isOptStr(data, 'photoUrl', 120000)
+        && (!('photoUrl' in data) || data.photoUrl == null || data.photoUrl == '' || data.photoUrl.matches('^(/src/assets/|https?://|data:image/(jpeg|jpg|png|webp);base64,).*'))
+        && isSection(data.departmentSection)
+        && isOptStr(data, 'parentPositionId', 128)
+        && data.level is number && data.level >= 0 && data.level <= 10
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.isDemo is bool;
+    }
+
+    function isValidSalesRecord(data) {
+      return data.keys().hasAll(['date', 'departmentSection', 'dailyBudget', 'salesThisYear', 'salesLastYear', 'createdByUid', 'createdByName', 'isDemo'])
+        && data.keys().hasOnly(['date', 'departmentSection', 'dailyBudget', 'salesThisYear', 'salesLastYear', 'notes', 'createdByUid', 'createdByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.date, 8, 20)
+        && isSalesSection(data.departmentSection)
+        && data.dailyBudget is number && data.dailyBudget >= 0
+        && data.salesThisYear is number && data.salesThisYear >= 0
+        && data.salesLastYear is number && data.salesLastYear >= 0
+        && isOptStr(data, 'notes', 500)
+        && isValidId(data.createdByUid)
+        && isStr(data.createdByName, 1, 120)
+        && data.isDemo is bool;
+    }
+
+    function isValidWorkSchedule(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'departmentSection', 'date', 'shift', 'createdByUid', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'linkedUserId', 'departmentSection', 'date', 'shift', 'notes', 'createdByUid', 'isDemo'])
+        && isStr(data.employeeId, 1, 128)
+        && isStr(data.employeeName, 1, 120)
+        && isOptStr(data, 'linkedUserId', 128)
+        && isSection(data.departmentSection)
+        && isStr(data.date, 8, 20)
+        && (data.shift in ['Morning Shift', 'Middle Shift', 'Afternoon Shift', 'Day Off', 'Annual Leave'])
+        && isOptStr(data, 'notes', 300)
+        && isValidId(data.createdByUid)
+        && data.isDemo is bool;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'requesterUid', 'departmentSection', 'leaveType', 'startDate', 'endDate', 'durationDays', 'reason', 'status', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'requesterUid', 'departmentSection', 'leaveType', 'startDate', 'endDate', 'durationDays', 'reason', 'status', 'reviewerUid', 'reviewerName', 'reviewNotes', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeId, 1, 128)
+        && isStr(data.employeeName, 1, 120)
+        && isValidId(data.requesterUid)
+        && isSection(data.departmentSection)
+        && (data.leaveType in ['Cuti Tahunan', 'Cuti Khusus', 'Izin Pribadi', 'Cuti Sakit'])
+        && isStr(data.startDate, 8, 20)
+        && isStr(data.endDate, 8, 20)
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 365
+        && isStr(data.reason, 1, 800)
+        && (data.status in ['Pending', 'Approved', 'Rejected'])
+        && isOptStr(data, 'reviewerUid', 128)
+        && isOptStr(data, 'reviewerName', 120)
+        && isOptStr(data, 'reviewNotes', 500)
+        && data.isDemo is bool;
+    }
+
+    function isValidMedicalCheckup(data) {
+      return data.keys().hasAll(['employeeId', 'employeeCode', 'employeeName', 'departmentSection', 'checkupDate', 'status', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeCode', 'employeeName', 'linkedUserId', 'departmentSection', 'checkupDate', 'nextCheckupDate', 'status', 'notes', 'isDemo', 'updatedAt'])
+        && isStr(data.employeeId, 1, 128)
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.employeeName, 1, 120)
+        && isOptStr(data, 'linkedUserId', 128)
+        && isSection(data.departmentSection)
+        && isStr(data.checkupDate, 8, 20)
+        && isOptStr(data, 'nextCheckupDate', 20)
+        && (data.status in ['Scheduled', 'Completed', 'Pending', 'Rescheduled'])
+        && isOptStr(data, 'notes', 800)
+        && data.isDemo is bool;
+    }
+
+    function isValidScore(val) {
+      return val is number && val >= 1 && val <= 100;
+    }
+
+    function isValidScoreMap(scores) {
+      return scores is map
+        && scores.keys().hasAll(['discipline', 'responsibility', 'teamwork', 'productivity', 'jobKnowledge', 'initiative', 'leadership'])
+        && scores.keys().hasOnly(['discipline', 'responsibility', 'teamwork', 'productivity', 'jobKnowledge', 'initiative', 'leadership'])
+        && isValidScore(scores.discipline)
+        && isValidScore(scores.responsibility)
+        && isValidScore(scores.teamwork)
+        && isValidScore(scores.productivity)
+        && isValidScore(scores.jobKnowledge)
+        && isValidScore(scores.initiative)
+        && isValidScore(scores.leadership);
+    }
+
+    function isValidAssessment(data) {
+      return data.keys().hasAll(['employeeId', 'employeeName', 'departmentSection', 'periodMonth', 'periodYear', 'scores', 'averageScore', 'category', 'strengths', 'weaknesses', 'evaluatorUid', 'evaluatorName', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeCode', 'employeeName', 'departmentSection', 'periodMonth', 'periodYear', 'scores', 'averageScore', 'category', 'strengths', 'weaknesses', 'managerComments', 'evaluatorUid', 'evaluatorName', 'lastModifiedByUid', 'lastModifiedByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.employeeId, 1, 128)
+        && isOptStr(data, 'employeeCode', 40)
+        && isStr(data.employeeName, 1, 120)
+        && isSection(data.departmentSection)
+        && isStr(data.periodMonth, 1, 20)
+        && data.periodYear is number && data.periodYear >= 2020 && data.periodYear <= 2100
+        && isValidScoreMap(data.scores)
+        && data.averageScore is number && data.averageScore >= 1 && data.averageScore <= 100
+        && (data.category in ['Excellent', 'Very Good', 'Good', 'Fair', 'Needs Improvement'])
+        && isStr(data.strengths, 1, 1500)
+        && isStr(data.weaknesses, 1, 1500)
+        && isOptStr(data, 'managerComments', 1500)
+        && isValidId(data.evaluatorUid)
+        && isStr(data.evaluatorName, 1, 120)
+        && isOptStr(data, 'lastModifiedByUid', 128)
+        && isOptStr(data, 'lastModifiedByName', 120)
+        && data.isDemo is bool;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'message', 'category', 'isRead'])
+        && data.keys().hasOnly(['title', 'message', 'category', 'targetUid', 'targetRole', 'isRead', 'createdAt'])
+        && isStr(data.title, 1, 140)
+        && isStr(data.message, 1, 500)
+        && (data.category in ['leave', 'mcu', 'schedule', 'employee', 'evaluation', 'sales', 'system'])
+        && isOptStr(data, 'targetUid', 128)
+        && (!('targetRole' in data) || data.targetRole in ['admin', 'department_manager', 'supervisor', 'employee', 'all'])
+        && data.isRead is bool;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'module', 'summary', 'actorUid', 'actorName', 'actorRole'])
+        && data.keys().hasOnly(['action', 'module', 'entityId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && isStr(data.action, 1, 100)
+        && isStr(data.module, 1, 80)
+        && isOptStr(data, 'entityId', 128)
+        && isStr(data.summary, 1, 500)
+        && isValidId(data.actorUid)
+        && isStr(data.actorName, 1, 120)
+        && isStr(data.actorRole, 1, 40);
+    }
+
+    function isValidDashboardSlide(data) {
+      return data.keys().hasAll(['title', 'imageUrl', 'sortOrder', 'isActive'])
+        && data.keys().hasOnly(['title', 'caption', 'imageUrl', 'sortOrder', 'isActive', 'updatedAt'])
+        && isStr(data.title, 1, 120)
+        && isOptStr(data, 'caption', 240)
+        && isValidImgStr(data.imageUrl, 350000) && data.imageUrl.size() >= 1
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.isActive is bool;
+    }
+
+    function isValidEmployeeHighlight(data) {
+      return data.keys().hasAll(['employeeId', 'employeeCode', 'fullName', 'jobPosition', 'departmentSection', 'employmentStatus', 'startDate', 'isActive', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeCode', 'fullName', 'photoUrl', 'jobPosition', 'departmentSection', 'employmentStatus', 'birthMonth', 'birthDay', 'startDate', 'isActive', 'isDemo'])
+        && isStr(data.employeeId, 1, 128)
+        && isStr(data.employeeCode, 1, 40)
+        && isStr(data.fullName, 1, 120)
+        && isOptImgStr(data, 'photoUrl', 120000)
+        && isStr(data.jobPosition, 1, 100)
+        && isSection(data.departmentSection)
+        && (data.employmentStatus in ['Tetap', 'Kontrak', 'Harian', 'Nonaktif'])
+        && (!('birthMonth' in data) || data.birthMonth == null || (data.birthMonth is number && data.birthMonth >= 1 && data.birthMonth <= 12))
+        && (!('birthDay' in data) || data.birthDay == null || (data.birthDay is number && data.birthDay >= 1 && data.birthDay <= 31))
+        && isStr(data.startDate, 4, 20)
+        && data.isActive is bool
+        && data.isDemo is bool;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['title', 'category', 'activityDate', 'imageUrl', 'uploaderUid', 'uploaderName', 'uploaderRole', 'likedByUids'])
+        && data.keys().hasOnly(['title', 'caption', 'category', 'activityDate', 'imageUrl', 'uploaderUid', 'uploaderName', 'uploaderRole', 'uploaderPhotoUrl', 'likedByUids', 'createdAt'])
+        && isStr(data.title, 1, 120)
+        && isOptStr(data, 'caption', 500)
+        && (data.category in ['Kegiatan Tim', 'Produksi', 'Display Produk', 'Pelatihan', 'Lainnya'])
+        && isStr(data.activityDate, 8, 20)
+        && isValidImgStr(data.imageUrl, 350000) && data.imageUrl.size() >= 1
+        && isValidId(data.uploaderUid)
+        && isStr(data.uploaderName, 1, 120)
+        && isStr(data.uploaderRole, 1, 40)
+        && isOptStr(data, 'uploaderPhotoUrl', 500)
+        && data.likedByUids is list && data.likedByUids.size() <= 500;
+    }
+
+    function isValidSetting(data) {
+      return data.keys().hasAll(['departmentName', 'storeName'])
+        && data.keys().hasOnly(['departmentName', 'storeName', 'currency', 'showDemoData', 'demoSeeded', 'heroImageUrl', 'heroTitle', 'heroSubtitle', 'updatedAt'])
+        && isStr(data.departmentName, 1, 120)
+        && isStr(data.storeName, 1, 120)
+        && isOptStr(data, 'currency', 12)
+        && (!('showDemoData' in data) || data.showDemoData is bool)
+        && (!('demoSeeded' in data) || data.demoSeeded is bool)
+        && isOptImgStr(data, 'heroImageUrl', 350000)
+        && isOptStr(data, 'heroTitle', 120)
+        && isOptStr(data, 'heroSubtitle', 240);
+    }
+
+    function isValidPublicBranding(data) {
+      return data.keys().hasAll(['brandName'])
+        && data.keys().hasOnly(['brandName', 'tagline', 'logoUrl', 'loginBgUrl', 'updatedAt'])
+        && isStr(data.brandName, 1, 120)
+        && isOptStr(data, 'tagline', 200)
+        && isOptImgStr(data, 'logoUrl', 180000)
+        && isOptImgStr(data, 'loginBgUrl', 350000);
+    }
+
+    function isValidUserIdLookup(data) {
+      return data.keys().hasAll(['uid', 'email'])
+        && data.keys().hasOnly(['uid', 'email'])
+        && isValidId(data.uid)
+        && isStr(data.email, 3, 200)
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidRawMaterial(data) {
+      return data.keys().hasAll(['itemCode', 'name', 'category', 'departmentSection', 'unit', 'currentStock', 'minStock', 'maxStock', 'warningDaysBeforeExpiry', 'updatedByUid', 'updatedByName', 'isDemo'])
+        && data.keys().hasOnly(['itemCode', 'name', 'category', 'departmentSection', 'unit', 'currentStock', 'minStock', 'maxStock', 'expiryDate', 'warningDaysBeforeExpiry', 'supplier', 'storageLocation', 'notes', 'updatedByUid', 'updatedByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.itemCode, 1, 40)
+        && isStr(data.name, 1, 120)
+        && (data.category in ['Bahan Bakery', 'Bahan Cake & Pastry', 'Bahan Hot Food', 'Dairy & Chiller', 'Kemasan', 'Lainnya'])
+        && isSection(data.departmentSection)
+        && isStr(data.unit, 1, 24)
+        && data.currentStock is number && data.currentStock >= 0 && data.currentStock <= 10000000
+        && data.minStock is number && data.minStock >= 0 && data.minStock <= 10000000
+        && data.maxStock is number && data.maxStock >= 0 && data.maxStock <= 10000000
+        && isOptStr(data, 'expiryDate', 20)
+        && data.warningDaysBeforeExpiry is number && data.warningDaysBeforeExpiry >= 1 && data.warningDaysBeforeExpiry <= 365
+        && isOptStr(data, 'supplier', 120)
+        && isOptStr(data, 'storageLocation', 120)
+        && isOptStr(data, 'notes', 500)
+        && isValidId(data.updatedByUid)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.isDemo is bool;
+    }
+
+    function isValidInfoMedia(data) {
+      return (data.mediaType == 'none' && (!('mediaUrl' in data) || data.mediaUrl == null || data.mediaUrl == ''))
+        || (data.mediaType == 'image' && ('mediaUrl' in data) && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 350000 && data.mediaUrl.matches('^(/src/assets/|https?://|data:image/(jpeg|jpg|png|webp);base64,).*'))
+        || (data.mediaType == 'video' && ('mediaUrl' in data) && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 850000 && data.mediaUrl.matches('^(https?://|data:video/(mp4|webm|ogg|quicktime);base64,).*'));
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'content', 'category', 'priority', 'targetSection', 'isPinned', 'mediaType', 'authorUid', 'authorName', 'authorRole', 'isDemo'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'priority', 'targetSection', 'isPinned', 'mediaType', 'mediaUrl', 'mediaName', 'eventDate', 'authorUid', 'authorName', 'authorRole', 'authorPhotoUrl', 'isDemo', 'createdAt', 'updatedAt'])
+        && isStr(data.title, 1, 140)
+        && isStr(data.content, 1, 4000)
+        && (data.category in ['Pengumuman Penting', 'Operasional', 'Kebijakan & SOP', 'Promo & Display', 'Pelatihan', 'Lainnya'])
+        && (data.priority in ['normal', 'important', 'urgent'])
+        && (data.targetSection == 'ALL' || isSection(data.targetSection))
+        && data.isPinned is bool
+        && (data.mediaType in ['none', 'image', 'video'])
+        && isValidInfoMedia(data)
+        && isOptStr(data, 'mediaName', 160)
+        && isOptStr(data, 'eventDate', 20)
+        && isValidId(data.authorUid)
+        && isStr(data.authorName, 1, 120)
+        && isStr(data.authorRole, 1, 40)
+        && isOptStr(data, 'authorPhotoUrl', 500)
+        && data.isDemo is bool;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isActiveUser() && isValidId(userId);
+      allow list: if isActiveUser();
+      allow create: if isAuthenticated() && isValidId(userId) && isValidUser(incoming())
+        && (
+          isAdmin()
+          || (isBootstrappedAdmin() && request.auth.uid == userId && incoming().uid == userId)
+          || (request.auth.uid == userId && incoming().uid == userId && incoming().role == 'employee' && incoming().canAccessEvaluations == false && incoming().isActive == true)
+        );
+      allow update: if isAuthenticated() && isValidId(userId) && isValidUser(incoming())
+        && (
+          isAdmin()
+          || (request.auth.uid == userId && incoming().uid == existing().uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /departments/{departmentId} {
+      allow get: if isActiveUser() && isValidId(departmentId);
+      allow list: if isActiveUser();
+      allow create, update: if isAdmin() && isValidId(departmentId) && isValidDepartment(incoming());
+      allow delete: if isAdmin() && isValidId(departmentId);
+    }
+
+    match /employees/{employeeId} {
+      allow get: if isActiveUser() && isValidId(employeeId);
+      allow list: if isActiveUser();
+      allow create: if isManager() && isValidId(employeeId) && isValidEmployee(incoming());
+      allow update: if isManager() && isValidId(employeeId) && isValidEmployee(incoming());
+      allow delete: if isAdmin() && isValidId(employeeId);
+    }
+
+    match /orgPositions/{positionId} {
+      allow get: if isActiveUser() && isValidId(positionId);
+      allow list: if isActiveUser();
+      allow create, update: if isManager() && isValidId(positionId) && isValidOrgPosition(incoming());
+      allow delete: if isManager() && isValidId(positionId);
+    }
+
+    match /salesRecords/{recordId} {
+      allow get: if isActiveUser() && isValidId(recordId);
+      allow list: if isActiveUser();
+      allow create: if isSupervisor() && isValidId(recordId) && isValidSalesRecord(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if isSupervisor() && isValidId(recordId) && isValidSalesRecord(incoming())
+        && (isManager() || existing().createdByUid == request.auth.uid);
+      allow delete: if isManager() && isValidId(recordId);
+    }
+
+    match /workSchedules/{scheduleId} {
+      allow get: if isActiveUser() && isValidId(scheduleId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(scheduleId) && isValidWorkSchedule(incoming())
+        && (isManager() || (userRole() == 'supervisor' && incoming().departmentSection == getUserData().departmentSection));
+      allow update: if isActiveUser() && isValidId(scheduleId) && isValidWorkSchedule(incoming())
+        && (isManager() || (userRole() == 'supervisor' && existing().departmentSection == getUserData().departmentSection && incoming().departmentSection == getUserData().departmentSection));
+      allow delete: if isActiveUser() && isValidId(scheduleId)
+        && (isManager() || (userRole() == 'supervisor' && existing().departmentSection == getUserData().departmentSection));
+    }
+
+    match /leaveRequests/{leaveId} {
+      allow get: if isActiveUser() && isValidId(leaveId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(leaveId) && isValidLeaveRequest(incoming())
+        && (
+          isManager()
+          || (incoming().requesterUid == request.auth.uid && incoming().status == 'Pending')
+        );
+      allow update: if isActiveUser() && isValidId(leaveId) && isValidLeaveRequest(incoming())
+        && (
+          isManager()
+          || (
+            existing().requesterUid == request.auth.uid
+            && existing().status == 'Pending'
+            && incoming().status == 'Pending'
+            && incoming().requesterUid == existing().requesterUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['leaveType', 'startDate', 'endDate', 'durationDays', 'reason', 'updatedAt'])
+          )
+        );
+      allow delete: if isManager() && isValidId(leaveId);
+    }
+
+    match /medicalCheckups/{mcuId} {
+      allow get: if isActiveUser() && isValidId(mcuId);
+      allow list: if isActiveUser();
+      allow create, update: if isManager() && isValidId(mcuId) && isValidMedicalCheckup(incoming());
+      allow delete: if isManager() && isValidId(mcuId);
+    }
+
+    match /performanceAssessments/{assessmentId} {
+      allow get: if canAccessEvaluations() && isValidId(assessmentId);
+      allow list: if canAccessEvaluations();
+      allow create: if canAccessEvaluations() && isValidId(assessmentId) && isValidAssessment(incoming())
+        && incoming().evaluatorUid == request.auth.uid;
+      allow update: if canAccessEvaluations() && isValidId(assessmentId) && isValidAssessment(incoming())
+        && (
+          isAdmin()
+          || (isManager() && existing().isDemo == true && incoming().isDemo == true)
+          || incoming().evaluatorUid == existing().evaluatorUid
+        );
+      allow delete: if isAdmin() && isValidId(assessmentId);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isActiveUser() && isValidId(notificationId) && (
+        isManager()
+        || existing().targetUid == request.auth.uid
+        || existing().targetRole == userRole()
+        || existing().targetRole == 'all'
+      );
+      allow list: if isActiveUser() && (
+        isManager()
+        || resource.data.targetUid == request.auth.uid
+        || resource.data.targetRole == userRole()
+        || resource.data.targetRole == 'all'
+      );
+      allow create: if isActiveUser() && isValidId(notificationId) && isValidNotification(incoming());
+      allow update: if isActiveUser() && isValidId(notificationId) && isValidNotification(incoming())
+        && (
+          isAdmin()
+          || (isManager() && notificationId.matches('^demo_notif_.*'))
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        );
+      allow delete: if isActiveUser() && isValidId(notificationId)
+        && (isAdmin() || existing().targetUid == request.auth.uid);
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isActiveUser() && isValidId(logId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(logId) && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /dashboardSlides/{slideId} {
+      allow get: if isActiveUser() && isValidId(slideId);
+      allow list: if isActiveUser();
+      allow create, update: if isAdmin() && isValidId(slideId) && isValidDashboardSlide(incoming());
+      allow delete: if isAdmin() && isValidId(slideId);
+    }
+
+    match /employeeHighlights/{employeeId} {
+      allow get: if isActiveUser() && isValidId(employeeId);
+      allow list: if isActiveUser();
+      allow create, update: if isManager() && isValidId(employeeId) && isValidEmployeeHighlight(incoming());
+      allow delete: if isAdmin() && isValidId(employeeId);
+    }
+
+    match /activityGallery/{photoId} {
+      allow get: if isActiveUser() && isValidId(photoId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(photoId) && isValidGalleryItem(incoming())
+        && incoming().uploaderUid == request.auth.uid;
+      allow update: if isActiveUser() && isValidId(photoId) && isValidGalleryItem(incoming())
+        && (
+          isAdmin()
+          || isManager()
+          || existing().uploaderUid == request.auth.uid
+          || incoming().diff(existing()).affectedKeys().hasOnly(['likedByUids'])
+        );
+      allow delete: if isActiveUser() && isValidId(photoId)
+        && (isAdmin() || isManager() || existing().uploaderUid == request.auth.uid);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isActiveUser() && isValidId(settingId);
+      allow list: if isActiveUser();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidSetting(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /publicBranding/{brandingId} {
+      allow get: if brandingId == 'login';
+      allow create, update: if isAdmin() && isValidId(brandingId) && isValidPublicBranding(incoming());
+      allow delete: if isAdmin() && isValidId(brandingId);
+    }
+
+    match /userIdLookup/{userId} {
+      allow get: if userId is string && userId.size() >= 3 && userId.size() <= 32 && userId.matches('^[a-z0-9._-]+$');
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && userId is string && userId.size() >= 3 && userId.size() <= 32 && userId.matches('^[a-z0-9._-]+$')
+        && isValidUserIdLookup(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && !exists(/databases/$(database)/documents/userIdLookup/$(userId));
+      allow update: if (isAdmin() || (isAuthenticated() && existing().uid == request.auth.uid && incoming().uid == request.auth.uid))
+        && isValidUserIdLookup(incoming());
+      allow delete: if isAdmin() || (isAuthenticated() && existing().uid == request.auth.uid);
+    }
+
+    match /rawMaterialStock/{itemId} {
+      allow get: if isActiveUser() && isValidId(itemId);
+      allow list: if isActiveUser();
+      allow create, update: if isSupervisor() && isValidId(itemId) && isValidRawMaterial(incoming());
+      allow delete: if isManager() && isValidId(itemId);
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isActiveUser() && isValidId(announcementId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(announcementId) && isValidAnnouncement(incoming())
+        && incoming().authorUid == request.auth.uid;
+      allow update: if isActiveUser() && isValidId(announcementId) && isValidAnnouncement(incoming())
+        && (isAdmin() || isManager() || existing().authorUid == request.auth.uid)
+        && (
+          isAdmin()
+          || (isManager() && existing().isDemo == true && incoming().isDemo == true)
+          || incoming().authorUid == existing().authorUid
+        );
+      allow delete: if isActiveUser() && isValidId(announcementId)
+        && (isAdmin() || isManager() || existing().authorUid == request.auth.uid);
+    }
+  }
+}

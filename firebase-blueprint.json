@@ -1,0 +1,443 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Akun pengguna aplikasi dengan peran akses (RBAC).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["admin", "department_manager", "supervisor", "employee"] },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "employeeId": { "type": "string", "maxLength": 64 },
+        "canAccessEvaluations": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "departmentSection", "canAccessEvaluations", "isActive"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Seksi operasional dalam departemen Food Service.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "code": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 300 },
+        "dailyBudgetDefault": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "code", "isActive"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Data induk karyawan departemen Food Service.",
+      "type": "object",
+      "properties": {
+        "employeeCode": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "gender": { "type": "string", "enum": ["Laki-laki", "Perempuan"] },
+        "dateOfBirth": { "type": "string", "format": "date", "maxLength": 20 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 400 },
+        "jobPosition": { "type": "string", "maxLength": 100 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "startDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "employmentStatus": { "type": "string", "enum": ["Tetap", "Kontrak", "Harian", "Nonaktif"] },
+        "supervisorId": { "type": "string", "maxLength": 128 },
+        "supervisorName": { "type": "string", "maxLength": 120 },
+        "emergencyContact": { "type": "string", "maxLength": 180 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeCode", "fullName", "gender", "jobPosition", "departmentSection", "startDate", "employmentStatus", "isActive", "isDemo"]
+    },
+    "OrgPosition": {
+      "title": "OrgPosition",
+      "description": "Struktur hierarki organisasi departemen Food Service.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 100 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "parentPositionId": { "type": "string", "maxLength": 128 },
+        "level": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "isDemo": { "type": "boolean" }
+      },
+      "required": ["title", "employeeName", "departmentSection", "level", "sortOrder", "isDemo"]
+    },
+    "SalesRecord": {
+      "title": "SalesRecord",
+      "description": "Catatan penjualan harian dan perbandingan KPI terhadap anggaran dan tahun lalu.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "format": "date", "maxLength": 20 },
+        "departmentSection": { "type": "string", "enum": ["Bakery", "Hot Food"] },
+        "dailyBudget": { "type": "number" },
+        "salesThisYear": { "type": "number" },
+        "salesLastYear": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "departmentSection", "dailyBudget", "salesThisYear", "salesLastYear", "createdByUid", "createdByName", "isDemo"]
+    },
+    "WorkSchedule": {
+      "title": "WorkSchedule",
+      "description": "Jadwal shift kerja harian karyawan.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "date": { "type": "string", "format": "date", "maxLength": 20 },
+        "shift": { "type": "string", "enum": ["Morning Shift", "Middle Shift", "Afternoon Shift", "Day Off", "Annual Leave"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" }
+      },
+      "required": ["employeeId", "employeeName", "departmentSection", "date", "shift", "createdByUid", "isDemo"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Pengajuan dan persetujuan cuti karyawan.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "leaveType": { "type": "string", "enum": ["Cuti Tahunan", "Cuti Khusus", "Izin Pribadi", "Cuti Sakit"] },
+        "startDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "endDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "durationDays": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "reviewNotes": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "requesterUid", "departmentSection", "leaveType", "startDate", "endDate", "durationDays", "reason", "status", "isDemo"]
+    },
+    "MedicalCheckup": {
+      "title": "MedicalCheckup",
+      "description": "Jadwal dan status pemeriksaan kesehatan berkala (MCU) karyawan.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "checkupDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "nextCheckupDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Scheduled", "Completed", "Pending", "Rescheduled"] },
+        "notes": { "type": "string", "maxLength": 800 },
+        "isDemo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeCode", "employeeName", "departmentSection", "checkupDate", "status", "isDemo"]
+    },
+    "PerformanceAssessment": {
+      "title": "PerformanceAssessment",
+      "description": "Evaluasi kinerja rahasia karyawan dengan 7 indikator (1-100).",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "periodMonth": { "type": "string", "maxLength": 20 },
+        "periodYear": { "type": "number" },
+        "scores": { "type": "object" },
+        "averageScore": { "type": "number" },
+        "category": { "type": "string", "enum": ["Excellent", "Very Good", "Good", "Fair", "Needs Improvement"] },
+        "strengths": { "type": "string", "maxLength": 1500 },
+        "weaknesses": { "type": "string", "maxLength": 1500 },
+        "managerComments": { "type": "string", "maxLength": 1500 },
+        "evaluatorUid": { "type": "string", "maxLength": 128 },
+        "evaluatorName": { "type": "string", "maxLength": 120 },
+        "lastModifiedByUid": { "type": "string", "maxLength": 128 },
+        "lastModifiedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "departmentSection", "periodMonth", "periodYear", "scores", "averageScore", "category", "strengths", "weaknesses", "evaluatorUid", "evaluatorName", "isDemo"]
+    },
+    "SystemNotification": {
+      "title": "SystemNotification",
+      "description": "Notifikasi operasional dalam aplikasi.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["leave", "mcu", "schedule", "employee", "evaluation", "sales", "system"] },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetRole": { "type": "string", "enum": ["admin", "department_manager", "supervisor", "employee", "all"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "category", "isRead"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Jejak audit immutable untuk perubahan data penting dan evaluasi rahasia.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "maxLength": 100 },
+        "module": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "module", "summary", "actorUid", "actorName", "actorRole"]
+    },
+    "DashboardSlide": {
+      "title": "DashboardSlide",
+      "description": "Slide foto carousel pada dashboard yang dapat dikelola administrator.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "caption": { "type": "string", "maxLength": 240 },
+        "imageUrl": { "type": "string", "maxLength": 350000 },
+        "sortOrder": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "imageUrl", "sortOrder", "isActive"]
+    },
+    "EmployeeHighlight": {
+      "title": "EmployeeHighlight",
+      "description": "Data non-PII karyawan untuk pengingat ulang tahun dan akhir kontrak bulan berjalan bagi semua pengguna.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "jobPosition": { "type": "string", "maxLength": 100 },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "employmentStatus": { "type": "string", "enum": ["Tetap", "Kontrak", "Harian", "Nonaktif"] },
+        "birthMonth": { "type": "number" },
+        "birthDay": { "type": "number" },
+        "startDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "isActive": { "type": "boolean" },
+        "isDemo": { "type": "boolean" }
+      },
+      "required": ["employeeId", "employeeCode", "fullName", "jobPosition", "departmentSection", "employmentStatus", "startDate", "isActive", "isDemo"]
+    },
+    "ActivityPhoto": {
+      "title": "ActivityPhoto",
+      "description": "Foto kegiatan Food Service yang dapat diunggah oleh semua pengguna.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["Kegiatan Tim", "Produksi", "Display Produk", "Pelatihan", "Lainnya"] },
+        "activityDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "imageUrl": { "type": "string", "maxLength": 350000 },
+        "uploaderUid": { "type": "string", "maxLength": 128 },
+        "uploaderName": { "type": "string", "maxLength": 120 },
+        "uploaderRole": { "type": "string", "maxLength": 40 },
+        "uploaderPhotoUrl": { "type": "string", "maxLength": 500 },
+        "likedByUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "activityDate", "imageUrl", "uploaderUid", "uploaderName", "uploaderRole", "likedByUids"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Konfigurasi departemen, banner sambutan dashboard, dan penanda status data contoh.",
+      "type": "object",
+      "properties": {
+        "departmentName": { "type": "string", "maxLength": 120 },
+        "storeName": { "type": "string", "maxLength": 120 },
+        "currency": { "type": "string", "maxLength": 12 },
+        "showDemoData": { "type": "boolean" },
+        "demoSeeded": { "type": "boolean" },
+        "heroImageUrl": { "type": "string", "maxLength": 350000 },
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["departmentName", "storeName"]
+    },
+    "PublicBranding": {
+      "title": "PublicBranding",
+      "description": "Logo dan gambar latar halaman login publik (non-PII) yang dikelola oleh administrator.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "logoUrl": { "type": "string", "maxLength": 180000 },
+        "loginBgUrl": { "type": "string", "maxLength": 350000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandName"]
+    },
+    "UserIdLookup": {
+      "title": "UserIdLookup",
+      "description": "Indeks pemetaan unik User ID ke alamat email terdaftar (hanya pembacaan per-dokumen, tanpa list) untuk login User ID dan pemulihan kata sandi.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 }
+      },
+      "required": ["uid", "email"]
+    },
+    "RawMaterialItem": {
+      "title": "RawMaterialItem",
+      "description": "Data monitoring stok bahan baku, batas minimum/maksimum (overstock), dan tanggal kadaluarsa.",
+      "type": "object",
+      "properties": {
+        "itemCode": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Bahan Bakery", "Bahan Cake & Pastry", "Bahan Hot Food", "Dairy & Chiller", "Kemasan", "Lainnya"] },
+        "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "unit": { "type": "string", "maxLength": 24 },
+        "currentStock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "maxStock": { "type": "number" },
+        "expiryDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "warningDaysBeforeExpiry": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "storageLocation": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemCode", "name", "category", "departmentSection", "unit", "currentStock", "minStock", "maxStock", "warningDaysBeforeExpiry", "updatedByUid", "updatedByName", "isDemo"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Informasi dan pengumuman penting departemen Food Service dengan dukungan lampiran foto atau video.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "content": { "type": "string", "maxLength": 4000 },
+        "category": { "type": "string", "enum": ["Pengumuman Penting", "Operasional", "Kebijakan & SOP", "Promo & Display", "Pelatihan", "Lainnya"] },
+        "priority": { "type": "string", "enum": ["normal", "important", "urgent"] },
+        "targetSection": { "type": "string", "enum": ["ALL", "Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
+        "isPinned": { "type": "boolean" },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "mediaUrl": { "type": "string", "maxLength": 850000 },
+        "mediaName": { "type": "string", "maxLength": 160 },
+        "eventDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "authorRole": { "type": "string", "maxLength": 40 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "category", "priority", "targetSection", "isPinned", "mediaType", "authorUid", "authorName", "authorRole", "isDemo"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Profil pengguna dan izin RBAC."
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Referensi seksi departemen Food Service."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Database induk karyawan."
+    },
+    "/orgPositions/{positionId}": {
+      "schema": { "$ref": "#/entities/OrgPosition" },
+      "description": "Hierarki bagan organisasi non-PII."
+    },
+    "/salesRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/SalesRecord" },
+      "description": "Rekapitulasi penjualan harian per seksi."
+    },
+    "/workSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/WorkSchedule" },
+      "description": "Penjadwalan shift harian karyawan."
+    },
+    "/leaveRequests/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Pengajuan cuti karyawan dan alur persetujuan."
+    },
+    "/medicalCheckups/{mcuId}": {
+      "schema": { "$ref": "#/entities/MedicalCheckup" },
+      "description": "Jadwal pemeriksaan kesehatan karyawan."
+    },
+    "/performanceAssessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/PerformanceAssessment" },
+      "description": "Evaluasi kinerja rahasia karyawan."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/SystemNotification" },
+      "description": "Notifikasi operasional pengguna."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Jejak audit permanen sistem."
+    },
+    "/dashboardSlides/{slideId}": {
+      "schema": { "$ref": "#/entities/DashboardSlide" },
+      "description": "Slide foto carousel dashboard yang dapat diperbarui admin."
+    },
+    "/employeeHighlights/{employeeId}": {
+      "schema": { "$ref": "#/entities/EmployeeHighlight" },
+      "description": "Ringkasan non-PII ulang tahun dan masa kontrak karyawan."
+    },
+    "/activityGallery/{photoId}": {
+      "schema": { "$ref": "#/entities/ActivityPhoto" },
+      "description": "Galeri foto aktivitas departemen yang dapat diunggah semua pengguna."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Pengaturan global aplikasi."
+    },
+    "/publicBranding/{brandingId}": {
+      "schema": { "$ref": "#/entities/PublicBranding" },
+      "description": "Identitas visual publik halaman login (logo & latar belakang)."
+    },
+    "/userIdLookup/{userId}": {
+      "schema": { "$ref": "#/entities/UserIdLookup" },
+      "description": "Pemetaan unik User ID ke email terdaftar untuk masuk dan pemulihan kata sandi."
+    },
+    "/rawMaterialStock/{itemId}": {
+      "schema": { "$ref": "#/entities/RawMaterialItem" },
+      "description": "Monitoring stok bahan baku, overstock, stok minimum, dan tanggal kadaluarsa."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Pengumuman dan informasi penting yang dapat diakses dan ditambahkan semua pengguna."
+    }
+  }
+}

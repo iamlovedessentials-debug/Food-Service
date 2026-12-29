@@ -1,0 +1,6 @@
+{
+  "name": "Food Service Management System",
+  "description": "Platform manajemen karyawan, KPI penjualan harian, jadwal kerja, cuti, medical check-up, dan evaluasi kinerja departemen Food Service.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

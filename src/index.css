@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-navy-950: #070C17;
+  --color-navy-900: #0B1120;
+  --color-navy-850: #0F172A;
+  --color-navy-800: #111827;
+  --color-navy-700: #1E293B;
+  --color-navy-600: #293548;
+  --color-gold-400: #E5C158;
+  --color-gold-500: #D4AF37;
+  --color-gold-600: #B38E25;
+  --color-brand-blue: #3B82F6;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0B1120;
+    color: #E2E8F0;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: #0B1120;
+    color: #E2E8F0;
+    overflow-x: hidden;
+  }
+
+  /* Custom subtle dark scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0B1120;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #293548;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3B4B66;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth print styles for reports and schedules */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+}
+
+/* Login-to-Dashboard Typewriter Cursor */
+@keyframes fs-cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.fs-typewriter-cursor {
+  display: inline-block;
+  width: 2.5px;
+  height: 1.05em;
+  margin-left: 4px;
+  vertical-align: -0.15em;
+  background-color: #E5C158;
+  animation: fs-cursor-blink 0.75s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fs-typewriter-cursor {
+    animation: none !important;
+  }
+}
+
