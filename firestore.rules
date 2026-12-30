@@ -414,7 +414,10 @@ service cloud.firestore {
 
     // --- Collection Rules ---
     match /users/{userId} {
-      allow get: if isActiveUser() && isValidId(userId);
+      allow get: if isValidId(userId) && (
+        isActiveUser()
+        || (isAuthenticated() && request.auth.uid == userId)
+      );
       allow list: if isActiveUser();
       allow create: if isAuthenticated() && isValidId(userId) && isValidUser(incoming())
         && (
@@ -597,10 +600,20 @@ service cloud.firestore {
         && userId is string && userId.size() >= 3 && userId.size() <= 32 && userId.matches('^[a-z0-9._-]+$')
         && isValidUserIdLookup(incoming())
         && incoming().uid == request.auth.uid
+        && ('email' in request.auth.token)
         && incoming().email.lower() == request.auth.token.email.lower()
         && !exists(/databases/$(database)/documents/userIdLookup/$(userId));
-      allow update: if (isAdmin() || (isAuthenticated() && existing().uid == request.auth.uid && incoming().uid == request.auth.uid))
-        && isValidUserIdLookup(incoming());
+      allow update: if isValidUserIdLookup(incoming())
+        && (
+          isAdmin()
+          || (
+            isAuthenticated()
+            && existing().uid == request.auth.uid
+            && incoming().uid == request.auth.uid
+            && ('email' in request.auth.token)
+            && incoming().email.lower() == request.auth.token.email.lower()
+          )
+        );
       allow delete: if isAdmin() || (isAuthenticated() && existing().uid == request.auth.uid);
     }
 

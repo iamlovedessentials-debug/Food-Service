@@ -60,6 +60,8 @@ export const signInWithUserId = async (userIdOrEmail: string, password: string) 
   return signInWithEmailAndPassword(auth, email, password);
 };
 
+export const peekPendingRegistration = () => pendingRegistration;
+
 export const registerWithUserId = async (
   userId: string,
   email: string,
@@ -85,21 +87,7 @@ export const registerWithUserId = async (
   pendingRegistration = { displayName: cleanName, userId: cleanId };
   try {
     const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    try {
-      await setDoc(doc(db, 'userIdLookup', cleanId), {
-        uid: cred.user.uid,
-        email: cleanEmail,
-      });
-    } catch {
-      // Roll back Auth user if another account claimed the User ID simultaneously
-      try {
-        await deleteUser(cred.user);
-      } catch {
-        // ignore rollback error
-      }
-      pendingRegistration = null;
-      throw new Error('(auth/user-id-taken)');
-    }
+
     if (cleanName) {
       try {
         await updateProfile(cred.user, { displayName: cleanName });
@@ -107,6 +95,50 @@ export const registerWithUserId = async (
         // displayName is also persisted to Firestore via pendingRegistration
       }
     }
+
+    // Ensure token claims (email, sign_in_provider) are ready before Firestore write
+    try {
+      await cred.user.getIdToken(true);
+    } catch {
+      // proceed with current token
+    }
+
+    let lookupSaved = false;
+    for (let attempt = 0; attempt < 2 && !lookupSaved; attempt++) {
+      try {
+        await setDoc(doc(db, 'userIdLookup', cleanId), {
+          uid: cred.user.uid,
+          email: cleanEmail,
+        });
+        lookupSaved = true;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      }
+    }
+
+    if (!lookupSaved) {
+      // Roll back Auth user ONLY if another account actually claimed this User ID
+      let takenByOther = false;
+      try {
+        const check = await getDoc(doc(db, 'userIdLookup', cleanId));
+        takenByOther = check.exists() && check.data()?.uid !== cred.user.uid;
+      } catch {
+        takenByOther = false;
+      }
+      if (takenByOther) {
+        try {
+          await deleteUser(cred.user);
+        } catch {
+          // ignore rollback error
+        }
+        pendingRegistration = null;
+        throw new Error('(auth/user-id-taken)');
+      }
+      console.warn('userIdLookup sync deferred; user can still log in using email.');
+    }
+
     try {
       await sendEmailVerification(cred.user);
     } catch {

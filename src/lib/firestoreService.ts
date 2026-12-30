@@ -51,62 +51,122 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
   return out;
 }
 
-export async function ensureUserProfile(
+const inFlightProfiles = new Map<string, Promise<UserAccount>>();
+
+async function bestEffortSyncUserIdLookup(
+  userId: string | undefined,
+  uid: string,
+  email: string,
+): Promise<void> {
+  if (!userId || !/^[a-z0-9._-]{3,32}$/.test(userId)) return;
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.endsWith('@foodservice.app')) {
+    return;
+  }
+  try {
+    const lookupRef = doc(db, 'userIdLookup', userId);
+    const existing = await getDoc(lookupRef);
+    if (!existing.exists()) {
+      await setDoc(lookupRef, { uid, email: cleanEmail });
+    }
+  } catch {
+    // Non-blocking: login via email always works even if lookup sync is skipped
+  }
+}
+
+export function ensureUserProfile(
   uid: string,
   email: string,
   displayName: string,
   photoUrl?: string,
   explicitUserId?: string,
 ): Promise<UserAccount> {
-  const ref = doc(db, 'users', uid);
-  try {
-    const snap = await getDoc(ref);
-    const derivedUserId = explicitUserId || extractUserIdFromAuthEmail(email);
-    if (snap.exists()) {
-      const data = snap.data() as Omit<UserAccount, 'id'>;
-      // Ensure bootstrapped admin email always keeps admin capabilities visually
-      if (
-        email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-        data.role !== 'admin'
-      ) {
-        const updated: Record<string, unknown> = stripUndefined({
-          ...data,
-          role: 'admin',
-          departmentSection: 'Food Service Management',
-          canAccessEvaluations: true,
-          isActive: true,
-          updatedAt: new Date().toISOString(),
-        });
-        await updateDoc(ref, updated);
-        return { id: uid, ...(updated as Omit<UserAccount, 'id'>) };
-      }
-      return {
-        id: snap.id,
-        ...data,
-        ...(derivedUserId && !data.userId ? { userId: derivedUserId } : {}),
-      };
-    }
+  const existingPromise = inFlightProfiles.get(uid);
+  if (existingPromise) return existingPromise;
 
-    const isRootAdmin = email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-    const now = new Date().toISOString();
-    const payload = stripUndefined({
-      uid,
-      ...(derivedUserId ? { userId: derivedUserId } : {}),
-      email,
-      displayName: displayName || derivedUserId || email.split('@')[0] || 'Pengguna Baru',
-      photoUrl: photoUrl && photoUrl.length <= 500 ? photoUrl : '',
-      role: isRootAdmin ? 'admin' : 'employee',
-      departmentSection: isRootAdmin ? 'Food Service Management' : 'Bread and Donut',
-      canAccessEvaluations: isRootAdmin,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    });
-    await setDoc(ref, payload);
-    return { id: uid, ...(payload as Omit<UserAccount, 'id'>) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
-  }
+  const work = (async (): Promise<UserAccount> => {
+    const ref = doc(db, 'users', uid);
+    try {
+      const safeEmail = (email || '').trim().toLowerCase().slice(0, 200);
+      const rawDerived = (explicitUserId || extractUserIdFromAuthEmail(safeEmail))
+        .trim()
+        .toLowerCase();
+      const validUserId = /^[a-z0-9._-]{3,32}$/.test(rawDerived) ? rawDerived : undefined;
+
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data() as Omit<UserAccount, 'id'>;
+        const effectiveUserId = data.userId || validUserId;
+        if (effectiveUserId) {
+          void bestEffortSyncUserIdLookup(effectiveUserId, uid, data.email || safeEmail);
+        }
+        // Ensure bootstrapped admin email always keeps admin capabilities visually
+        if (
+          safeEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+          data.role !== 'admin'
+        ) {
+          const updated: Record<string, unknown> = stripUndefined({
+            ...data,
+            role: 'admin',
+            departmentSection: 'Food Service Management',
+            canAccessEvaluations: true,
+            isActive: true,
+            updatedAt: new Date().toISOString(),
+          });
+          await updateDoc(ref, updated);
+          return { id: uid, ...(updated as Omit<UserAccount, 'id'>) };
+        }
+        return {
+          id: snap.id,
+          ...data,
+          ...(validUserId && !data.userId ? { userId: validUserId } : {}),
+        };
+      }
+
+      const isRootAdmin = safeEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      const now = new Date().toISOString();
+      const fallbackName = safeEmail.split('@')[0] || 'Pengguna Baru';
+      const safeDisplayName = (displayName || validUserId || fallbackName).trim().slice(0, 120) || 'Pengguna Baru';
+      const safePhotoUrl = photoUrl && photoUrl.trim().length <= 500 ? photoUrl.trim() : '';
+
+      const payload = stripUndefined({
+        uid,
+        ...(validUserId ? { userId: validUserId } : {}),
+        email: safeEmail,
+        displayName: safeDisplayName,
+        photoUrl: safePhotoUrl,
+        role: isRootAdmin ? 'admin' : 'employee',
+        departmentSection: isRootAdmin ? 'Food Service Management' : 'Bread and Donut',
+        canAccessEvaluations: isRootAdmin,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      try {
+        await setDoc(ref, payload);
+      } catch (writeErr) {
+        // Recover if a concurrent call created the user doc just before us
+        const retrySnap = await getDoc(ref);
+        if (retrySnap.exists()) {
+          return { id: retrySnap.id, ...(retrySnap.data() as Omit<UserAccount, 'id'>) };
+        }
+        throw writeErr;
+      }
+
+      if (validUserId) {
+        void bestEffortSyncUserIdLookup(validUserId, uid, safeEmail);
+      }
+      return { id: uid, ...(payload as Omit<UserAccount, 'id'>) };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+    } finally {
+      inFlightProfiles.delete(uid);
+    }
+  })();
+
+  inFlightProfiles.set(uid, work);
+  return work;
 }
 
 export async function loadPublicBranding(): Promise<PublicBranding> {
