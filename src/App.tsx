@@ -12,6 +12,7 @@ import {
   Network,
   CalendarClock,
   Package,
+  ClipboardCheck,
   CalendarOff,
   Stethoscope,
   Award,
@@ -64,6 +65,9 @@ import {
   type PublicBranding,
   type RawMaterialItem,
   type SalesRecord,
+  type StockOpnameCountEntry,
+  type StockOpnameFinancial,
+  type StockOpnameItem,
   type SystemNotification,
   type SystemSetting,
   type UserAccount,
@@ -79,6 +83,7 @@ import { SalesKpiModule } from './components/modules/SalesKpiModule';
 import { OrgStructureModule } from './components/modules/OrgStructureModule';
 import { ScheduleModule } from './components/modules/ScheduleModule';
 import { RawMaterialStockModule } from './components/modules/RawMaterialStockModule';
+import { StockOpnameModule } from './components/modules/StockOpnameModule';
 import { LeaveModule } from './components/modules/LeaveModule';
 import { MedicalCheckupModule } from './components/modules/MedicalCheckupModule';
 import { PerformanceModule } from './components/modules/PerformanceModule';
@@ -102,6 +107,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'organization', label: 'Struktur Organisasi', shortLabel: 'Organisasi', icon: Network },
   { id: 'schedule', label: 'Jadwal Kerja Harian', shortLabel: 'Jadwal', icon: CalendarClock },
   { id: 'inventory', label: 'Stok Bahan Baku', shortLabel: 'Stok', icon: Package },
+  { id: 'stockOpname', label: 'Stock Opname', shortLabel: 'Opname', icon: ClipboardCheck },
   { id: 'leave', label: 'Manajemen Cuti', shortLabel: 'Cuti', icon: CalendarOff },
   { id: 'medical', label: 'Medical Check-Up', shortLabel: 'MCU', icon: Stethoscope },
   { id: 'performance', label: 'Evaluasi Kinerja', shortLabel: 'Evaluasi', icon: Award },
@@ -147,6 +153,9 @@ export default function App() {
   const [activityGallery, setActivityGallery] = useState<ActivityPhoto[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [rawMaterials, setRawMaterials] = useState<RawMaterialItem[]>([]);
+  const [stockOpnameItems, setStockOpnameItems] = useState<StockOpnameItem[]>([]);
+  const [stockOpnameCounts, setStockOpnameCounts] = useState<StockOpnameCountEntry[]>([]);
+  const [stockOpnameFinancials, setStockOpnameFinancials] = useState<StockOpnameFinancial[]>([]);
   const [branding, setBranding] = useState<PublicBranding>({ ...DEFAULT_PUBLIC_BRANDING });
   const [setting, setSetting] = useState<SystemSetting>({
     id: 'global',
@@ -185,6 +194,9 @@ export default function App() {
       setActivityGallery(data.activityGallery);
       setAnnouncements(data.announcements);
       setRawMaterials(data.rawMaterialStock);
+      setStockOpnameItems(data.stockOpnameItems);
+      setStockOpnameCounts(data.stockOpnameCounts);
+      setStockOpnameFinancials(data.stockOpnameFinancials);
       setSetting(data.setting);
       if (typeof data.setting.showDemoData === 'boolean') {
         setShowDemoData(data.setting.showDemoData);
@@ -339,6 +351,18 @@ export default function App() {
     () => (showDemoData ? announcements : announcements.filter((a) => !a.isDemo)),
     [announcements, showDemoData],
   );
+  const vStockOpnameItems = useMemo(
+    () => (showDemoData ? stockOpnameItems : stockOpnameItems.filter((i) => !i.isDemo)),
+    [stockOpnameItems, showDemoData],
+  );
+  const vStockOpnameCounts = useMemo(
+    () => (showDemoData ? stockOpnameCounts : stockOpnameCounts.filter((c) => !c.isDemo)),
+    [stockOpnameCounts, showDemoData],
+  );
+  const vStockOpnameFinancials = useMemo(
+    () => (showDemoData ? stockOpnameFinancials : stockOpnameFinancials.filter((f) => !f.isDemo)),
+    [stockOpnameFinancials, showDemoData],
+  );
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
@@ -425,6 +449,9 @@ export default function App() {
     setActivityGallery([]);
     setAnnouncements([]);
     setRawMaterials([]);
+    setStockOpnameItems([]);
+    setStockOpnameCounts([]);
+    setStockOpnameFinancials([]);
   };
 
   if (!authReady) {
@@ -852,6 +879,17 @@ export default function App() {
               <RawMaterialStockModule
                 user={userProfile}
                 items={vRawMaterials}
+                onRefresh={() => refreshData()}
+                notify={notify}
+              />
+            )}
+
+            {activeNav === 'stockOpname' && (
+              <StockOpnameModule
+                user={userProfile}
+                items={vStockOpnameItems}
+                countEntries={vStockOpnameCounts}
+                financials={vStockOpnameFinancials}
                 onRefresh={() => refreshData()}
                 notify={notify}
               />

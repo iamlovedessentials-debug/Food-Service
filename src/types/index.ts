@@ -42,6 +42,7 @@ export type NavSection =
   | 'organization'
   | 'schedule'
   | 'inventory'
+  | 'stockOpname'
   | 'leave'
   | 'medical'
   | 'performance'
@@ -539,3 +540,106 @@ export const DEFAULT_DASHBOARD_SLIDES: DashboardSlide[] = [
     isActive: true,
   },
 ];
+
+// ================= STOCK OPNAME MODULE =================
+export type StockOpnameCategory = 'Bakery' | 'Hot Food' | 'Pack';
+
+export const STOCK_OPNAME_CATEGORIES: StockOpnameCategory[] = [
+  'Bakery',
+  'Hot Food',
+  'Pack',
+];
+
+export const STOCK_OPNAME_CATEGORY_LABELS: Record<StockOpnameCategory, string> = {
+  Bakery: 'Bakery',
+  'Hot Food': 'Hot Food',
+  Pack: 'Pack',
+};
+
+export const STOCK_OPNAME_LOCATIONS: string[] = [
+  'Display Bakery',
+  'Display Cake & Pastry',
+  'Display Hot Food',
+  'Chiller',
+  'Freezer',
+  'Gudang Kering',
+  'Gudang Kemasan',
+  'Area Produksi',
+  'Backroom',
+];
+
+export interface StockOpnameItem {
+  id: string;
+  category: StockOpnameCategory;
+  opnameDate: string; // YYYY-MM-DD
+  rowNo: number;
+  sku: string;
+  inner: string;
+  description: string;
+  beginning: number;
+  transferIn: number;
+  transferOut: number;
+  po: number;
+  inventory: number;
+  qty: number;
+  location: string;
+  expDate?: string; // YYYY-MM-DD
+  endingStock: number;
+  cogs: number;
+  cost: number;
+  totalCost: number;
+  entryCount?: number;
+  sourceFile?: string;
+  updatedByUid: string;
+  updatedByName: string;
+  isDemo: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StockOpnameCountEntry {
+  id: string;
+  itemId: string;
+  category: StockOpnameCategory;
+  opnameDate: string; // YYYY-MM-DD
+  sku: string;
+  description: string;
+  qty: number;
+  location: string;
+  expDate?: string; // YYYY-MM-DD
+  createdByUid: string;
+  createdByName: string;
+  isDemo: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StockOpnameFinancial {
+  id: string;
+  category: StockOpnameCategory;
+  periodMonth: string; // YYYY-MM
+  // A. Beginning Stock Calculation
+  inventory: number;
+  po: number;
+  rtv: number;
+  transferIn: number;
+  interdept: number;
+  transferOut: number;
+  beginningStock: number; // Inventory + PO + Transfer In + Interdept - RTV - Transfer Out
+  // B & C. Linked from Inventory Database
+  endingStockQty: number;
+  endingStockValue: number;
+  cogs: number;
+  // D. Net Sales Calculation
+  netSalesAfterDiscount: number;
+  netSalesAfterTax: number; // Net Sales After Discount / 1.1
+  // E. Gross Margin & Margin Percentage
+  marginValue: number; // Net Sales After Tax - COGS
+  marginPct: number; // (Margin Value / Net Sales After Tax) * 100
+  notes?: string;
+  updatedByUid: string;
+  updatedByName: string;
+  isDemo: boolean;
+  updatedAt?: string;
+}
+

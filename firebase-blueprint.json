@@ -360,6 +360,89 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "content", "category", "priority", "targetSection", "isPinned", "mediaType", "authorUid", "authorName", "authorRole", "isDemo"]
+    },
+    "StockOpnameItem": {
+      "title": "StockOpnameItem",
+      "description": "Item inventaris Stock Opname (15 kolom) per kategori (Bakery, Hot Food, Pack).",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["Bakery", "Hot Food", "Pack"] },
+        "opnameDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "rowNo": { "type": "number" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "inner": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 200 },
+        "beginning": { "type": "number" },
+        "transferIn": { "type": "number" },
+        "transferOut": { "type": "number" },
+        "po": { "type": "number" },
+        "inventory": { "type": "number" },
+        "qty": { "type": "number" },
+        "location": { "type": "string", "maxLength": 160 },
+        "expDate": { "type": "string", "maxLength": 20 },
+        "endingStock": { "type": "number" },
+        "cogs": { "type": "number" },
+        "cost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "entryCount": { "type": "number" },
+        "sourceFile": { "type": "string", "maxLength": 160 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "opnameDate", "rowNo", "sku", "description", "beginning", "transferIn", "transferOut", "po", "inventory", "qty", "endingStock", "cogs", "cost", "totalCost", "updatedByUid", "updatedByName", "isDemo"]
+    },
+    "StockOpnameCountEntry": {
+      "title": "StockOpnameCountEntry",
+      "description": "Entri input manual Stock Opname per lokasi dari perangkat mobile maupun desktop.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["Bakery", "Hot Food", "Pack"] },
+        "opnameDate": { "type": "string", "format": "date", "maxLength": 20 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 200 },
+        "qty": { "type": "number" },
+        "location": { "type": "string", "maxLength": 120 },
+        "expDate": { "type": "string", "maxLength": 20 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "category", "opnameDate", "sku", "description", "qty", "location", "createdByUid", "createdByName", "isDemo"]
+    },
+    "StockOpnameFinancial": {
+      "title": "StockOpnameFinancial",
+      "description": "Laporan keuangan dan rekonsiliasi margin Stock Opname per kategori dan bulan.",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["Bakery", "Hot Food", "Pack"] },
+        "periodMonth": { "type": "string", "maxLength": 10 },
+        "inventory": { "type": "number" },
+        "po": { "type": "number" },
+        "rtv": { "type": "number" },
+        "transferIn": { "type": "number" },
+        "interdept": { "type": "number" },
+        "transferOut": { "type": "number" },
+        "beginningStock": { "type": "number" },
+        "endingStockQty": { "type": "number" },
+        "endingStockValue": { "type": "number" },
+        "cogs": { "type": "number" },
+        "netSalesAfterDiscount": { "type": "number" },
+        "netSalesAfterTax": { "type": "number" },
+        "marginValue": { "type": "number" },
+        "marginPct": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "periodMonth", "inventory", "po", "rtv", "transferIn", "interdept", "transferOut", "beginningStock", "endingStockQty", "endingStockValue", "cogs", "netSalesAfterDiscount", "netSalesAfterTax", "marginValue", "marginPct", "updatedByUid", "updatedByName", "isDemo"]
     }
   },
   "firestore": {
@@ -438,6 +521,18 @@
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/Announcement" },
       "description": "Pengumuman dan informasi penting yang dapat diakses dan ditambahkan semua pengguna."
+    },
+    "/stockOpnameItems/{itemId}": {
+      "schema": { "$ref": "#/entities/StockOpnameItem" },
+      "description": "Item inventaris Stock Opname terpusat per kategori (Bakery, Hot Food, Pack)."
+    },
+    "/stockOpnameCounts/{entryId}": {
+      "schema": { "$ref": "#/entities/StockOpnameCountEntry" },
+      "description": "Rincian input manual Stock Opname dari berbagai lokasi."
+    },
+    "/stockOpnameFinancials/{financialId}": {
+      "schema": { "$ref": "#/entities/StockOpnameFinancial" },
+      "description": "Rekonsiliasi keuangan Stock Opname (Beginning, Ending, COGS, Net Sales, Margin)."
     }
   }
 }

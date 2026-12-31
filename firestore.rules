@@ -412,6 +412,79 @@ service cloud.firestore {
         && data.isDemo is bool;
     }
 
+    function isOpnameCategory(val) {
+      return val in ['Bakery', 'Hot Food', 'Pack'];
+    }
+
+    function isValidStockOpnameItem(data) {
+      return data.keys().hasAll(['category', 'opnameDate', 'rowNo', 'sku', 'description', 'beginning', 'transferIn', 'transferOut', 'po', 'inventory', 'qty', 'endingStock', 'cogs', 'cost', 'totalCost', 'updatedByUid', 'updatedByName', 'isDemo'])
+        && data.keys().hasOnly(['category', 'opnameDate', 'rowNo', 'sku', 'inner', 'description', 'beginning', 'transferIn', 'transferOut', 'po', 'inventory', 'qty', 'location', 'expDate', 'endingStock', 'cogs', 'cost', 'totalCost', 'entryCount', 'sourceFile', 'updatedByUid', 'updatedByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isOpnameCategory(data.category)
+        && isStr(data.opnameDate, 8, 20)
+        && data.rowNo is number && data.rowNo >= 1 && data.rowNo <= 100000
+        && isStr(data.sku, 1, 64)
+        && isOptStr(data, 'inner', 64)
+        && isStr(data.description, 1, 200)
+        && data.beginning is number && data.beginning >= 0
+        && data.transferIn is number && data.transferIn >= 0
+        && data.transferOut is number && data.transferOut >= 0
+        && data.po is number && data.po >= 0
+        && data.inventory is number && data.inventory >= 0
+        && data.qty is number && data.qty >= 0
+        && isOptStr(data, 'location', 160)
+        && isOptStr(data, 'expDate', 20)
+        && data.endingStock is number && data.endingStock >= 0
+        && data.cogs is number
+        && data.cost is number && data.cost >= 0
+        && data.totalCost is number && data.totalCost >= 0
+        && (!('entryCount' in data) || (data.entryCount is number && data.entryCount >= 0 && data.entryCount <= 100000))
+        && isOptStr(data, 'sourceFile', 160)
+        && isValidId(data.updatedByUid)
+        && isStr(data.updatedByName, 1, 120)
+        && data.isDemo is bool;
+    }
+
+    function isValidStockOpnameCount(data) {
+      return data.keys().hasAll(['itemId', 'category', 'opnameDate', 'sku', 'description', 'qty', 'location', 'createdByUid', 'createdByName', 'isDemo'])
+        && data.keys().hasOnly(['itemId', 'category', 'opnameDate', 'sku', 'description', 'qty', 'location', 'expDate', 'createdByUid', 'createdByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidId(data.itemId)
+        && isOpnameCategory(data.category)
+        && isStr(data.opnameDate, 8, 20)
+        && isStr(data.sku, 1, 64)
+        && isStr(data.description, 1, 200)
+        && data.qty is number && data.qty >= 0
+        && isStr(data.location, 1, 120)
+        && isOptStr(data, 'expDate', 20)
+        && isValidId(data.createdByUid)
+        && isStr(data.createdByName, 1, 120)
+        && data.isDemo is bool;
+    }
+
+    function isValidStockOpnameFinancial(data) {
+      return data.keys().hasAll(['category', 'periodMonth', 'inventory', 'po', 'rtv', 'transferIn', 'interdept', 'transferOut', 'beginningStock', 'endingStockQty', 'endingStockValue', 'cogs', 'netSalesAfterDiscount', 'netSalesAfterTax', 'marginValue', 'marginPct', 'updatedByUid', 'updatedByName', 'isDemo'])
+        && data.keys().hasOnly(['category', 'periodMonth', 'inventory', 'po', 'rtv', 'transferIn', 'interdept', 'transferOut', 'beginningStock', 'endingStockQty', 'endingStockValue', 'cogs', 'netSalesAfterDiscount', 'netSalesAfterTax', 'marginValue', 'marginPct', 'notes', 'updatedByUid', 'updatedByName', 'isDemo', 'updatedAt'])
+        && isOpnameCategory(data.category)
+        && isStr(data.periodMonth, 6, 10)
+        && data.inventory is number
+        && data.po is number
+        && data.rtv is number
+        && data.transferIn is number
+        && data.interdept is number
+        && data.transferOut is number
+        && data.beginningStock is number
+        && data.endingStockQty is number
+        && data.endingStockValue is number
+        && data.cogs is number
+        && data.netSalesAfterDiscount is number
+        && data.netSalesAfterTax is number
+        && data.marginValue is number
+        && data.marginPct is number
+        && isOptStr(data, 'notes', 500)
+        && isValidId(data.updatedByUid)
+        && isStr(data.updatedByName, 1, 120)
+        && data.isDemo is bool;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isValidId(userId) && (
@@ -638,6 +711,47 @@ service cloud.firestore {
         );
       allow delete: if isActiveUser() && isValidId(announcementId)
         && (isAdmin() || isManager() || existing().authorUid == request.auth.uid);
+    }
+
+    match /stockOpnameItems/{itemId} {
+      allow get: if isActiveUser() && isValidId(itemId);
+      allow list: if isActiveUser();
+      allow create: if isSupervisor() && isValidId(itemId) && isValidStockOpnameItem(incoming());
+      allow update: if isActiveUser() && isValidId(itemId) && isValidStockOpnameItem(incoming())
+        && (
+          isSupervisor()
+          || (
+            incoming().updatedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'location', 'expDate', 'endingStock', 'cogs', 'totalCost', 'entryCount', 'updatedByUid', 'updatedByName', 'updatedAt'])
+          )
+        );
+      allow delete: if isManager() && isValidId(itemId);
+    }
+
+    match /stockOpnameCounts/{entryId} {
+      allow get: if isActiveUser() && isValidId(entryId);
+      allow list: if isActiveUser();
+      allow create: if isActiveUser() && isValidId(entryId) && isValidStockOpnameCount(incoming())
+        && incoming().createdByUid == request.auth.uid;
+      allow update: if isActiveUser() && isValidId(entryId) && isValidStockOpnameCount(incoming())
+        && (
+          isManager()
+          || (isSupervisor() && entryId.matches('^soce_.*'))
+          || (existing().createdByUid == request.auth.uid && incoming().createdByUid == existing().createdByUid)
+        );
+      allow delete: if isActiveUser() && isValidId(entryId)
+        && (
+          isManager()
+          || (isSupervisor() && entryId.matches('^soce_.*'))
+          || existing().createdByUid == request.auth.uid
+        );
+    }
+
+    match /stockOpnameFinancials/{financialId} {
+      allow get: if isActiveUser() && isValidId(financialId);
+      allow list: if isActiveUser();
+      allow create, update: if isSupervisor() && isValidId(financialId) && isValidStockOpnameFinancial(incoming());
+      allow delete: if isManager() && isValidId(financialId);
     }
   }
 }

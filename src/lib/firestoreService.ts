@@ -31,6 +31,10 @@ import {
   type RawMaterialItem,
   type SalesRecord,
   type SalesSection,
+  type StockOpnameCategory,
+  type StockOpnameCountEntry,
+  type StockOpnameFinancial,
+  type StockOpnameItem,
   type SystemNotification,
   type SystemSetting,
   type UserAccount,
@@ -42,6 +46,11 @@ import {
   getPerformanceCategory,
   todayISO,
 } from '../utils/format';
+import {
+  calcFinancialMetrics,
+  calcStockOpnameMetrics,
+  type ParsedOpnameRow,
+} from '../utils/stockOpnameExcel';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -278,6 +287,9 @@ export async function loadAppData(user: UserAccount) {
     activityGallery,
     rawMaterialStock,
     announcements,
+    stockOpnameItems,
+    stockOpnameCounts,
+    stockOpnameFinancials,
   ] = await Promise.all([
     safeList<Department>('departments', async () =>
       mapDocs<Department>(await getDocs(query(collection(db, 'departments'), limit(20)))),
@@ -351,6 +363,15 @@ export async function loadAppData(user: UserAccount) {
     safeList<Announcement>('announcements', async () =>
       mapDocs<Announcement>(await getDocs(query(collection(db, 'announcements'), limit(80)))),
     ),
+    safeList<StockOpnameItem>('stockOpnameItems', async () =>
+      mapDocs<StockOpnameItem>(await getDocs(query(collection(db, 'stockOpnameItems'), limit(600)))),
+    ),
+    safeList<StockOpnameCountEntry>('stockOpnameCounts', async () =>
+      mapDocs<StockOpnameCountEntry>(await getDocs(query(collection(db, 'stockOpnameCounts'), limit(600)))),
+    ),
+    safeList<StockOpnameFinancial>('stockOpnameFinancials', async () =>
+      mapDocs<StockOpnameFinancial>(await getDocs(query(collection(db, 'stockOpnameFinancials'), limit(60)))),
+    ),
   ]);
 
   const sortByDateDesc = <T extends { createdAt?: string }>(arr: T[]) =>
@@ -383,6 +404,19 @@ export async function loadAppData(user: UserAccount) {
     activityGallery: sortByDateDesc(activityGallery),
     rawMaterialStock: [...rawMaterialStock].sort((a, b) => a.name.localeCompare(b.name)),
     announcements: sortedAnnouncements,
+    stockOpnameItems: [...stockOpnameItems].sort(
+      (a, b) =>
+        b.opnameDate.localeCompare(a.opnameDate) ||
+        a.category.localeCompare(b.category) ||
+        a.rowNo - b.rowNo ||
+        a.sku.localeCompare(b.sku),
+    ),
+    stockOpnameCounts: sortByDateDesc(stockOpnameCounts),
+    stockOpnameFinancials: [...stockOpnameFinancials].sort(
+      (a, b) =>
+        b.periodMonth.localeCompare(a.periodMonth) ||
+        a.category.localeCompare(b.category),
+    ),
     setting: settings[0] || {
       id: 'global',
       departmentName: 'Food Service Department',
@@ -1194,17 +1228,19 @@ export async function seedDemoData(actor: UserAccount) {
 }
 
 export async function purgeDemoData(actor: UserAccount) {
+  const isAdminActor = actor.role === 'admin';
   const cols = [
-    'employees',
-    'employeeHighlights',
+    ...(isAdminActor ? ['employees', 'employeeHighlights', 'performanceAssessments'] : []),
     'orgPositions',
     'salesRecords',
     'workSchedules',
     'leaveRequests',
     'medicalCheckups',
-    'performanceAssessments',
     'rawMaterialStock',
     'announcements',
+    'stockOpnameItems',
+    'stockOpnameCounts',
+    'stockOpnameFinancials',
   ];
   try {
     const batch = writeBatch(db);
@@ -1216,18 +1252,20 @@ export async function purgeDemoData(actor: UserAccount) {
         count++;
       });
     }
-    batch.set(
-      doc(db, 'settings', 'global'),
-      {
-        departmentName: 'Food Service Department',
-        storeName: 'Grand Fresh Supermarket',
-        currency: 'IDR',
-        showDemoData: false,
-        demoSeeded: false,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true },
-    );
+    if (isAdminActor) {
+      batch.set(
+        doc(db, 'settings', 'global'),
+        {
+          departmentName: 'Food Service Department',
+          storeName: 'Grand Fresh Supermarket',
+          currency: 'IDR',
+          showDemoData: false,
+          demoSeeded: false,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+    }
     await batch.commit();
     await logAudit({
       action: 'PURGE_DEMO_DATA',
@@ -1242,3 +1280,535 @@ export async function purgeDemoData(actor: UserAccount) {
     handleFirestoreError(error, OperationType.DELETE, 'batch_purge_demo');
   }
 }
+
+// ================= STOCK OPNAME DATABASE SYNC & AGGREGATION =================
+
+function makeSafeOpnameItemId(category: StockOpnameCategory, opnameDate: string, sku: string): string {
+  const catSlug = category.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const dateSlug = opnameDate.replace(/[^0-9]/g, '');
+  const skuSlug = sku.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  return `so_${catSlug}_${dateSlug}_${skuSlug}`;
+}
+
+export async function batchUpsertStockOpnameItems(params: {
+  category: StockOpnameCategory;
+  opnameDate: string;
+  rows: ParsedOpnameRow[];
+  sourceFile: string;
+  replaceExistingForDate: boolean;
+  existingItems: StockOpnameItem[];
+  actor: UserAccount;
+}): Promise<number> {
+  const { category, opnameDate, rows, sourceFile, replaceExistingForDate, existingItems, actor } = params;
+  const now = new Date().toISOString();
+
+  try {
+    const ops: Array<{ type: 'set' | 'delete'; ref: ReturnType<typeof doc>; data?: Record<string, unknown> }> = [];
+    const isManagerActor = actor.role === 'admin' || actor.role === 'department_manager';
+    const canReplace = replaceExistingForDate && isManagerActor;
+    const incomingIds = new Set(rows.map((r) => makeSafeOpnameItemId(category, opnameDate, r.sku)));
+
+    const makeLocSlug = (loc: string) =>
+      loc
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32) || 'loc';
+
+    rows.forEach((row, idx) => {
+      const id = makeSafeOpnameItemId(category, opnameDate, row.sku);
+      const existing = existingItems.find((e) => e.id === id);
+
+      // Deduplicate location counts whose slugified IDs collide so a batch never writes the same doc ref twice
+      const dedupedLocCountsMap = new Map<string, { entryId: string; location: string; qty: number }>();
+      if (row.locationCounts && row.locationCounts.length > 0) {
+        row.locationCounts.forEach((lc) => {
+          const locName = lc.location.trim().slice(0, 120);
+          if (!locName) return;
+          const entryId = `soce_${id}_${makeLocSlug(locName)}`.slice(0, 120);
+          const prev = dedupedLocCountsMap.get(entryId);
+          if (prev) {
+            prev.qty += lc.qty;
+          } else {
+            dedupedLocCountsMap.set(entryId, { entryId, location: locName, qty: lc.qty });
+          }
+        });
+      }
+      const dedupedLocCounts = Array.from(dedupedLocCountsMap.values());
+      const hasImportedLocCounts = dedupedLocCounts.length > 0;
+
+      const keepExistingCounts =
+        !canReplace &&
+        !hasImportedLocCounts &&
+        existing &&
+        (existing.entryCount ?? 0) > 0;
+
+      const qty = keepExistingCounts ? existing.qty : row.qty;
+      const location = keepExistingCounts ? existing.location : row.location;
+      const expDate = keepExistingCounts ? existing.expDate || '' : row.expDate || '';
+      const entryCount = keepExistingCounts
+        ? existing.entryCount ?? 0
+        : hasImportedLocCounts
+          ? dedupedLocCounts.length
+          : 0;
+
+      const metrics = calcStockOpnameMetrics({
+        beginning: row.beginning,
+        transferIn: row.transferIn,
+        transferOut: row.transferOut,
+        po: row.po,
+        inventory: row.inventory,
+        qty,
+        cost: row.cost,
+      });
+
+      const payload: Omit<StockOpnameItem, 'id'> = {
+        category,
+        opnameDate,
+        rowNo: idx + 1,
+        sku: row.sku.slice(0, 64),
+        inner: (row.inner || '').slice(0, 64),
+        description: row.description.slice(0, 200),
+        beginning: row.beginning,
+        transferIn: row.transferIn,
+        transferOut: row.transferOut,
+        po: row.po,
+        inventory: row.inventory,
+        qty,
+        location: (location || '').slice(0, 160),
+        expDate: expDate.slice(0, 20),
+        endingStock: metrics.endingStock,
+        cogs: metrics.cogs,
+        cost: row.cost,
+        totalCost: metrics.totalCost,
+        entryCount,
+        sourceFile: sourceFile.slice(0, 160),
+        updatedByUid: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        isDemo: false,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+      ops.push({ type: 'set', ref: doc(db, 'stockOpnameItems', id), data: stripUndefined(payload as Record<string, unknown>) });
+
+      // Sync each populated column from the 22-location Excel template into stockOpnameCounts
+      if (hasImportedLocCounts) {
+        dedupedLocCounts.forEach((lc) => {
+          const entryPayload: Omit<StockOpnameCountEntry, 'id'> = {
+            itemId: id,
+            category,
+            opnameDate,
+            sku: row.sku.slice(0, 64),
+            description: row.description.slice(0, 200),
+            qty: lc.qty,
+            location: lc.location,
+            expDate: (row.expDate || '').slice(0, 20),
+            createdByUid: actor.uid,
+            createdByName: actor.displayName.slice(0, 120),
+            isDemo: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          ops.push({
+            type: 'set',
+            ref: doc(db, 'stockOpnameCounts', lc.entryId),
+            data: stripUndefined(entryPayload as Record<string, unknown>),
+          });
+        });
+      }
+    });
+
+    // If replacing entire date batch and actor is manager, delete only stale items & their count docs (no delete+set collision)
+    if (canReplace) {
+      const staleItems = existingItems.filter(
+        (it) => it.category === category && it.opnameDate === opnameDate && !incomingIds.has(it.id),
+      );
+      for (const stale of staleItems) {
+        ops.push({ type: 'delete', ref: doc(db, 'stockOpnameItems', stale.id) });
+        const snap = await getDocs(
+          query(collection(db, 'stockOpnameCounts'), where('itemId', '==', stale.id), limit(200)),
+        );
+        snap.docs.forEach((d) => {
+          ops.push({ type: 'delete', ref: doc(db, 'stockOpnameCounts', d.id) });
+        });
+      }
+    }
+
+    // Commit in chunks of 400 to respect Firestore 500-write batch limit
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((op) => {
+        if (op.type === 'delete') batch.delete(op.ref);
+        else if (op.data) batch.set(op.ref, op.data);
+      });
+      await batch.commit();
+    }
+
+    await logAudit({
+      action: 'STOCK_OPNAME_EXCEL_IMPORT',
+      module: 'Stock Opname',
+      summary: `[${category}] Impor ${rows.length} SKU dari "${sourceFile}" (${opnameDate}).`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+    return rows.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stockOpnameItems/${category}_${opnameDate}`);
+  }
+}
+
+export function combineStockOpnameEntries(
+  item: StockOpnameItem,
+  entries: StockOpnameCountEntry[],
+) {
+  const totalQty = entries.reduce((sum, e) => sum + (Number.isFinite(e.qty) ? e.qty : 0), 0);
+  const uniqueLocations = Array.from(
+    new Set(entries.map((e) => e.location.trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b));
+  const locationStr = uniqueLocations.join(', ').slice(0, 160);
+
+  const validDates = entries
+    .map((e) => (e.expDate || '').trim())
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  const earliestExpDate = validDates[0] || '';
+
+  const metrics = calcStockOpnameMetrics({
+    beginning: item.beginning,
+    transferIn: item.transferIn,
+    transferOut: item.transferOut,
+    po: item.po,
+    inventory: item.inventory,
+    qty: totalQty,
+    cost: item.cost,
+  });
+
+  return {
+    qty: totalQty,
+    location: locationStr,
+    expDate: earliestExpDate,
+    entryCount: entries.length,
+    endingStock: metrics.endingStock,
+    cogs: metrics.cogs,
+    totalCost: metrics.totalCost,
+  };
+}
+
+export async function updateStockOpnameEditableFields(params: {
+  item: StockOpnameItem;
+  qty: number;
+  location: string;
+  expDate: string;
+  actor: UserAccount;
+}): Promise<void> {
+  const { item, actor } = params;
+  const qty = Number.isFinite(params.qty) && params.qty >= 0 ? params.qty : 0;
+  const location = params.location.trim().slice(0, 160);
+  const expDate = /^\d{4}-\d{2}-\d{2}$/.test(params.expDate.trim()) ? params.expDate.trim() : '';
+  const now = new Date().toISOString();
+
+  const metrics = calcStockOpnameMetrics({
+    beginning: item.beginning,
+    transferIn: item.transferIn,
+    transferOut: item.transferOut,
+    po: item.po,
+    inventory: item.inventory,
+    qty,
+    cost: item.cost,
+  });
+
+  try {
+    await updateDoc(doc(db, 'stockOpnameItems', item.id), {
+      qty,
+      location,
+      expDate,
+      endingStock: metrics.endingStock,
+      cogs: metrics.cogs,
+      totalCost: metrics.totalCost,
+      entryCount: item.entryCount ?? 0,
+      updatedByUid: actor.uid,
+      updatedByName: actor.displayName.slice(0, 120),
+      updatedAt: now,
+    });
+
+    await logAudit({
+      action: 'STOCK_OPNAME_EDIT',
+      module: 'Stock Opname',
+      entityId: item.id,
+      summary: `[${item.category}] SKU ${item.sku}: Qty=${qty}, Lokasi="${location || '-'}", Exp=${expDate || '-'}.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `stockOpnameItems/${item.id}`);
+  }
+}
+
+export async function saveStockOpnameCountEntryAndSync(params: {
+  item: StockOpnameItem;
+  qty: number;
+  location: string;
+  expDate: string;
+  replaceExistingAtSameLocation?: boolean;
+  existingEntryId?: string;
+  actor: UserAccount;
+}): Promise<StockOpnameCountEntry> {
+  const { item, actor, replaceExistingAtSameLocation = false, existingEntryId } = params;
+  const qty = Number.isFinite(params.qty) && params.qty >= 0 ? params.qty : 0;
+  const location = params.location.trim().slice(0, 120);
+  const expDate = /^\d{4}-\d{2}-\d{2}$/.test(params.expDate.trim()) ? params.expDate.trim() : '';
+  const now = new Date().toISOString();
+
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'stockOpnameCounts'), where('itemId', '==', item.id), limit(200)),
+    );
+    const existingEntries: StockOpnameCountEntry[] = existingSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<StockOpnameCountEntry, 'id'>),
+    }));
+
+    // Reuse existing entry doc if explicitly editing or replacing same location
+    let targetEntry = existingEntryId
+      ? existingEntries.find((e) => e.id === existingEntryId)
+      : replaceExistingAtSameLocation
+        ? existingEntries.find(
+            (e) =>
+              e.location.trim().toLowerCase() === location.toLowerCase() &&
+              (e.createdByUid === actor.uid ||
+                actor.role === 'admin' ||
+                actor.role === 'department_manager' ||
+                (actor.role === 'supervisor' && e.id.startsWith('soce_'))),
+          )
+        : undefined;
+
+    const entryId = targetEntry?.id || `soc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const entryPayload: Omit<StockOpnameCountEntry, 'id'> = {
+      itemId: item.id,
+      category: item.category,
+      opnameDate: item.opnameDate,
+      sku: item.sku.slice(0, 64),
+      description: item.description.slice(0, 200),
+      qty,
+      location,
+      expDate,
+      createdByUid: targetEntry ? targetEntry.createdByUid : actor.uid,
+      createdByName: targetEntry ? targetEntry.createdByName : actor.displayName.slice(0, 120),
+      isDemo: item.isDemo,
+      createdAt: targetEntry?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const allEntries: StockOpnameCountEntry[] = [
+      ...existingEntries.filter((e) => e.id !== entryId),
+      { id: entryId, ...entryPayload },
+    ];
+    const combined = combineStockOpnameEntries(item, allEntries);
+
+    const batch = writeBatch(db);
+    if (targetEntry) {
+      batch.update(
+        doc(db, 'stockOpnameCounts', entryId),
+        stripUndefined(entryPayload as Record<string, unknown>),
+      );
+    } else {
+      batch.set(
+        doc(db, 'stockOpnameCounts', entryId),
+        stripUndefined(entryPayload as Record<string, unknown>),
+      );
+    }
+    batch.update(doc(db, 'stockOpnameItems', item.id), {
+      qty: combined.qty,
+      location: combined.location,
+      expDate: combined.expDate,
+      entryCount: combined.entryCount,
+      endingStock: combined.endingStock,
+      cogs: combined.cogs,
+      totalCost: combined.totalCost,
+      updatedByUid: actor.uid,
+      updatedByName: actor.displayName.slice(0, 120),
+      updatedAt: now,
+    });
+    await batch.commit();
+
+    await logAudit({
+      action: targetEntry ? 'STOCK_OPNAME_LOCATION_UPDATE' : 'STOCK_OPNAME_LOCATION_INPUT',
+      module: 'Stock Opname',
+      entityId: item.id,
+      summary: `[${item.category}] SKU ${item.sku} @ "${location}": Qty=${qty}, Exp=${expDate || '-'}. Total gabungan=${combined.qty}.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+
+    return { id: entryId, ...entryPayload };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stockOpnameCounts/${item.id}`);
+  }
+}
+
+export async function deleteStockOpnameCountEntryAndSync(params: {
+  entry: StockOpnameCountEntry;
+  item: StockOpnameItem;
+  actor: UserAccount;
+}): Promise<void> {
+  const { entry, item, actor } = params;
+  const now = new Date().toISOString();
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'stockOpnameCounts'), where('itemId', '==', item.id), limit(200)),
+    );
+    const remaining: StockOpnameCountEntry[] = existingSnap.docs
+      .filter((d) => d.id !== entry.id)
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StockOpnameCountEntry, 'id'>),
+      }));
+
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'stockOpnameCounts', entry.id));
+
+    if (remaining.length > 0) {
+      const combined = combineStockOpnameEntries(item, remaining);
+      batch.update(doc(db, 'stockOpnameItems', item.id), {
+        qty: combined.qty,
+        location: combined.location,
+        expDate: combined.expDate,
+        entryCount: combined.entryCount,
+        endingStock: combined.endingStock,
+        cogs: combined.cogs,
+        totalCost: combined.totalCost,
+        updatedByUid: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        updatedAt: now,
+      });
+    } else {
+      const metrics = calcStockOpnameMetrics({
+        beginning: item.beginning,
+        transferIn: item.transferIn,
+        transferOut: item.transferOut,
+        po: item.po,
+        inventory: item.inventory,
+        qty: 0,
+        cost: item.cost,
+      });
+      batch.update(doc(db, 'stockOpnameItems', item.id), {
+        qty: 0,
+        location: '',
+        expDate: '',
+        entryCount: 0,
+        endingStock: metrics.endingStock,
+        cogs: metrics.cogs,
+        totalCost: metrics.totalCost,
+        updatedByUid: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+
+    await logAudit({
+      action: 'STOCK_OPNAME_LOCATION_DELETE',
+      module: 'Stock Opname',
+      entityId: item.id,
+      summary: `Hapus input lokasi "${entry.location}" (Qty=${entry.qty}) pada SKU ${item.sku}.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `stockOpnameCounts/${entry.id}`);
+  }
+}
+
+export async function upsertStockOpnameFinancial(params: {
+  category: StockOpnameCategory;
+  periodMonth: string;
+  inventory: number;
+  po: number;
+  rtv: number;
+  transferIn: number;
+  interdept: number;
+  transferOut: number;
+  endingStockQty: number;
+  endingStockValue: number;
+  cogs: number;
+  netSalesAfterDiscount: number;
+  notes?: string;
+  actor: UserAccount;
+}): Promise<void> {
+  const {
+    category,
+    periodMonth,
+    inventory,
+    po,
+    rtv,
+    transferIn,
+    interdept,
+    transferOut,
+    endingStockQty,
+    endingStockValue,
+    cogs,
+    netSalesAfterDiscount,
+    notes = '',
+    actor,
+  } = params;
+  const catSlug = category.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const id = `sof_${catSlug}_${periodMonth.replace(/[^0-9]/g, '')}`;
+  const now = new Date().toISOString();
+
+  const calc = calcFinancialMetrics({
+    inventory,
+    po,
+    rtv,
+    transferIn,
+    interdept,
+    transferOut,
+    cogs,
+    netSalesAfterDiscount,
+  });
+
+  const payload: Omit<StockOpnameFinancial, 'id'> = {
+    category,
+    periodMonth,
+    inventory,
+    po,
+    rtv,
+    transferIn,
+    interdept,
+    transferOut,
+    beginningStock: calc.beginningStock,
+    endingStockQty,
+    endingStockValue,
+    cogs,
+    netSalesAfterDiscount,
+    netSalesAfterTax: calc.netSalesAfterTax,
+    marginValue: calc.marginValue,
+    marginPct: calc.marginPct,
+    notes: notes.trim().slice(0, 500),
+    updatedByUid: actor.uid,
+    updatedByName: actor.displayName.slice(0, 120),
+    isDemo: false,
+    updatedAt: now,
+  };
+
+  try {
+    await setDoc(doc(db, 'stockOpnameFinancials', id), stripUndefined(payload as Record<string, unknown>));
+    await logAudit({
+      action: 'STOCK_OPNAME_FINANCIAL_SAVE',
+      module: 'Stock Opname',
+      entityId: id,
+      summary: `[${category}] Simpan Laporan Keuangan periode ${periodMonth}: Beginning=${calc.beginningStock}, NetSalesTax=${calc.netSalesAfterTax}, Margin=${calc.marginValue} (${calc.marginPct}%).`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stockOpnameFinancials/${id}`);
+  }
+}
+
