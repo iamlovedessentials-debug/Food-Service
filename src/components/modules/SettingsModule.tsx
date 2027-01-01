@@ -22,6 +22,7 @@ import {
   btnSecondaryClass,
   inputClass,
 } from '../ui/Primitives';
+import { PWAInstallCard } from '../ui/PWAInstallCard';
 
 interface SettingsProps {
   user: UserAccount;
@@ -380,8 +381,11 @@ export function SettingsModule({
     <div className="space-y-6 max-w-4xl">
       <PageHeader
         title="Pengaturan"
-        subtitle="Konfigurasi profil akun, identitas departemen, dan pengelolaan pemisahan data contoh (demo)."
+        subtitle="Konfigurasi profil akun, pemasangan aplikasi, identitas departemen, dan pengelolaan data contoh."
       />
+
+      {/* Download / Install App (PWA) for all devices */}
+      <PWAInstallCard notify={notify} />
 
       {/* Profile */}
       <form onSubmit={handleSaveProfile} className="rounded-xl bg-[#111827] border border-[#1F2D45] p-6 space-y-4">
