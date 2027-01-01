@@ -33,8 +33,9 @@ import {
 } from '../../types';
 import {
   batchUpsertStockOpnameItems,
+  bulkDeleteStockOpnameData,
   deleteStockOpnameCountEntryAndSync,
-  removeDocument,
+  deleteStockOpnameItemAndCounts,
   saveStockOpnameCountEntryAndSync,
   updateStockOpnameEditableFields,
   upsertStockOpnameFinancial,
@@ -104,8 +105,32 @@ const fmtPct2 = (val: number) =>
   `${(Number.isFinite(val) ? val : 0).toFixed(2).replace('.', ',')}%`;
 
 function parseNumInput(raw: string): number {
-  const cleaned = raw.replace(/[^0-9.-]/g, '');
-  const n = Number(cleaned);
+  const str = (raw ?? '')
+    .trim()
+    .replace(/rp/gi, '')
+    .replace(/\s+/g, '');
+  if (!str || str === '-') return 0;
+
+  let normalized = str;
+  const hasComma = str.includes(',');
+  const hasDot = str.includes('.');
+  if (hasComma && hasDot) {
+    if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+      normalized = str.replace(/\./g, '').replace(',', '.');
+    } else {
+      normalized = str.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    const parts = str.split(',');
+    normalized =
+      parts.length === 2 && parts[1].length <= 2 ? str.replace(',', '.') : str.replace(/,/g, '');
+  } else if (hasDot) {
+    const parts = str.split('.');
+    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && !str.startsWith('0.'))) {
+      normalized = str.replace(/\./g, '');
+    }
+  }
+  const n = Number(normalized);
   return Number.isFinite(n) ? n : 0;
 }
 
@@ -185,6 +210,16 @@ export function StockOpnameModule({
   const [deleting, setDeleting] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
 
+  // Bulk delete (monthly reset) state
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState<boolean>(false);
+  const [bulkCategory, setBulkCategory] = useState<StockOpnameCategory | 'ALL'>('ALL');
+  const [bulkMode, setBulkMode] = useState<'month' | 'date' | 'all'>('month');
+  const [bulkMonth, setBulkMonth] = useState<string>(currentMonthISO());
+  const [bulkDate, setBulkDate] = useState<string>('');
+  const [bulkIncludeFinancials, setBulkIncludeFinancials] = useState<boolean>(false);
+  const [bulkConfirmed, setBulkConfirmed] = useState<boolean>(false);
+  const [bulkDeleting, setBulkDeleting] = useState<boolean>(false);
+
   const activeCategory: StockOpnameCategory | null =
     activeTab === 'mobile' || activeTab === 'consolidated' || activeTab === 'financial'
       ? null
@@ -226,8 +261,10 @@ export function StockOpnameModule({
 
   const allUniqueDates = useMemo(() => {
     const set = new Set<string>();
-    items.forEach((i) => set.add(i.opnameDate));
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
+    items.forEach((i) => {
+      if (i.opnameDate) set.add(i.opnameDate);
+    });
+    return Array.from(set).sort((a, b) => (b || '').localeCompare(a || ''));
   }, [items]);
 
   const allLocations = useMemo(() => {
@@ -249,8 +286,12 @@ export function StockOpnameModule({
   const catDates = useMemo(() => {
     if (!activeCategory) return [];
     const set = new Set<string>();
-    items.filter((i) => i.category === activeCategory).forEach((i) => set.add(i.opnameDate));
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
+    items
+      .filter((i) => i.category === activeCategory)
+      .forEach((i) => {
+        if (i.opnameDate) set.add(i.opnameDate);
+      });
+    return Array.from(set).sort((a, b) => (b || '').localeCompare(a || ''));
   }, [items, activeCategory]);
 
   const catItems = useMemo(() => {
@@ -258,19 +299,19 @@ export function StockOpnameModule({
     const q = catSearch.trim().toLowerCase();
     return items
       .filter((i) => i.category === activeCategory)
-      .filter((i) => catDateFilter === 'ALL' || i.opnameDate === catDateFilter)
+      .filter((i) => catDateFilter === 'ALL' || (i.opnameDate || '') === catDateFilter)
       .filter(
         (i) =>
           !q ||
-          i.sku.toLowerCase().includes(q) ||
-          i.description.toLowerCase().includes(q) ||
+          (i.sku || '').toLowerCase().includes(q) ||
+          (i.description || '').toLowerCase().includes(q) ||
           (i.location || '').toLowerCase().includes(q),
       )
       .sort(
         (a, b) =>
-          b.opnameDate.localeCompare(a.opnameDate) ||
-          a.rowNo - b.rowNo ||
-          a.sku.localeCompare(b.sku),
+          (b.opnameDate || '').localeCompare(a.opnameDate || '') ||
+          (a.rowNo ?? 0) - (b.rowNo ?? 0) ||
+          (a.sku || '').localeCompare(b.sku || ''),
       );
   }, [items, activeCategory, catDateFilter, catSearch]);
 
@@ -351,6 +392,7 @@ export function StockOpnameModule({
     setSavingAll(true);
     let ok = 0;
     let fail = 0;
+    const savedIds = new Set<string>();
     for (const item of dirtyItemsForCategory) {
       const d = getDraft(item);
       const qtyNum = parseNumInput(d.qty);
@@ -370,16 +412,21 @@ export function StockOpnameModule({
           expDate: d.expDate,
           actor: user,
         });
+        savedIds.add(item.id);
         ok++;
       } catch {
         fail++;
       }
     }
-    setDrafts({});
+    setDrafts((prev) => {
+      const next = { ...prev };
+      savedIds.forEach((id) => delete next[id]);
+      return next;
+    });
     await onRefresh();
     setSavingAll(false);
     if (fail === 0) notify('success', `${ok} baris Stock Opname berhasil disimpan.`);
-    else notify('error', `${ok} baris disimpan, ${fail} baris gagal.`);
+    else notify('error', `${ok} baris disimpan, ${fail} baris gagal (draft yang gagal tetap dipertahankan).`);
   };
 
   // Live totals for active category table (including unsaved drafts)
@@ -419,20 +466,20 @@ export function StockOpnameModule({
     const q = mobSearch.trim().toLowerCase();
     return items
       .filter((i) => mobCat === 'ALL' || i.category === mobCat)
-      .filter((i) => mobDate === 'ALL' || i.opnameDate === mobDate)
+      .filter((i) => mobDate === 'ALL' || (i.opnameDate || '') === mobDate)
       .filter(
         (i) =>
           !q ||
-          i.sku.toLowerCase().includes(q) ||
-          i.description.toLowerCase().includes(q) ||
+          (i.sku || '').toLowerCase().includes(q) ||
+          (i.description || '').toLowerCase().includes(q) ||
           (i.location || '').toLowerCase().includes(q),
       )
       .sort(
         (a, b) =>
-          b.opnameDate.localeCompare(a.opnameDate) ||
-          a.category.localeCompare(b.category) ||
-          a.rowNo - b.rowNo ||
-          a.sku.localeCompare(b.sku),
+          (b.opnameDate || '').localeCompare(a.opnameDate || '') ||
+          (a.category || '').localeCompare(b.category || '') ||
+          (a.rowNo ?? 0) - (b.rowNo ?? 0) ||
+          (a.sku || '').localeCompare(b.sku || ''),
       );
   }, [items, mobCat, mobDate, mobSearch]);
 
@@ -575,16 +622,16 @@ export function StockOpnameModule({
           .filter(Boolean);
         return (
           locs.includes(cLoc) ||
-          (entriesByItemId[it.id] || []).some((e) => e.location.trim() === cLoc)
+          (entriesByItemId[it.id] || []).some((e) => (e.location || '').trim() === cLoc)
         );
       })
-      .filter((it) => !cStartDate || it.opnameDate >= cStartDate)
-      .filter((it) => !cEndDate || it.opnameDate <= cEndDate)
+      .filter((it) => !cStartDate || (it.opnameDate || '') >= cStartDate)
+      .filter((it) => !cEndDate || (it.opnameDate || '') <= cEndDate)
       .filter(
         (it) =>
           !q ||
-          it.sku.toLowerCase().includes(q) ||
-          it.description.toLowerCase().includes(q) ||
+          (it.sku || '').toLowerCase().includes(q) ||
+          (it.description || '').toLowerCase().includes(q) ||
           (it.location || '').toLowerCase().includes(q),
       );
   }, [items, cCat, cLoc, cStartDate, cEndDate, cSearch, entriesByItemId]);
@@ -593,16 +640,16 @@ export function StockOpnameModule({
     const q = cSearch.trim().toLowerCase();
     return countEntries
       .filter((e) => cCat === 'ALL' || e.category === cCat)
-      .filter((e) => cLoc === 'ALL' || e.location.trim() === cLoc)
-      .filter((e) => !cStartDate || e.opnameDate >= cStartDate)
-      .filter((e) => !cEndDate || e.opnameDate <= cEndDate)
+      .filter((e) => cLoc === 'ALL' || (e.location || '').trim() === cLoc)
+      .filter((e) => !cStartDate || (e.opnameDate || '') >= cStartDate)
+      .filter((e) => !cEndDate || (e.opnameDate || '') <= cEndDate)
       .filter(
         (e) =>
           !q ||
-          e.sku.toLowerCase().includes(q) ||
-          e.description.toLowerCase().includes(q) ||
-          e.location.toLowerCase().includes(q) ||
-          e.createdByName.toLowerCase().includes(q),
+          (e.sku || '').toLowerCase().includes(q) ||
+          (e.description || '').toLowerCase().includes(q) ||
+          (e.location || '').toLowerCase().includes(q) ||
+          (e.createdByName || '').toLowerCase().includes(q),
       );
   }, [countEntries, cCat, cLoc, cStartDate, cEndDate, cSearch]);
 
@@ -655,6 +702,7 @@ export function StockOpnameModule({
         sourceFile: parseResult.fileName,
         replaceExistingForDate: isManager && replaceBatch,
         existingItems: items,
+        existingCounts: countEntries,
         actor: user,
       });
       setParseResult(null);
@@ -717,14 +765,112 @@ export function StockOpnameModule({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await removeDocument('stockOpnameItems', deleteTarget.id);
+      await deleteStockOpnameItemAndCounts({ item: deleteTarget, actor: user });
       setDeleteTarget(null);
       await onRefresh();
-      notify('success', `SKU ${deleteTarget.sku} berhasil dihapus.`);
+      notify('success', `SKU ${deleteTarget.sku} dan entri lokasi terkait berhasil dihapus.`);
     } catch {
       notify('error', 'Gagal menghapus baris Stock Opname.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  // Bulk delete helpers (monthly reset)
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((it) => {
+      if (it.opnameDate && it.opnameDate.length >= 7) set.add(it.opnameDate.slice(0, 7));
+    });
+    countEntries.forEach((c) => {
+      if (c.opnameDate && c.opnameDate.length >= 7) set.add(c.opnameDate.slice(0, 7));
+    });
+    financials.forEach((f) => {
+      if (f.periodMonth && f.periodMonth.length >= 7) set.add(f.periodMonth.slice(0, 7));
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [items, countEntries, financials]);
+
+  const bulkTargetValue =
+    bulkMode === 'month' ? bulkMonth : bulkMode === 'date' ? bulkDate : '';
+
+  const bulkPreview = useMemo(() => {
+    const matchesCat = (cat?: string) => bulkCategory === 'ALL' || cat === bulkCategory;
+    const matchesDt = (d?: string) => {
+      const val = d || '';
+      if (bulkMode === 'all') return true;
+      if (bulkMode === 'month') return Boolean(bulkMonth) && val.startsWith(bulkMonth);
+      return Boolean(bulkDate) && val === bulkDate;
+    };
+    const matchedItems = items.filter((it) => matchesCat(it.category) && matchesDt(it.opnameDate));
+    const matchedItemIds = new Set(matchedItems.map((it) => it.id));
+    const matchedCounts = countEntries.filter(
+      (c) => matchedItemIds.has(c.itemId) || (matchesCat(c.category) && matchesDt(c.opnameDate)),
+    );
+    const targetMonth =
+      bulkMode === 'month' ? bulkMonth : bulkMode === 'date' ? bulkDate.slice(0, 7) : '';
+    const matchedFinancials = financials.filter((f) => {
+      if (!matchesCat(f.category)) return false;
+      if (bulkMode === 'all') return true;
+      return Boolean(targetMonth) && f.periodMonth === targetMonth;
+    });
+    return {
+      itemsCount: matchedItems.length,
+      countsCount: matchedCounts.length,
+      financialsCount: matchedFinancials.length,
+      totalDocs:
+        matchedItems.length +
+        matchedCounts.length +
+        (bulkIncludeFinancials ? matchedFinancials.length : 0),
+    };
+  }, [items, countEntries, financials, bulkCategory, bulkMode, bulkMonth, bulkDate, bulkIncludeFinancials]);
+
+  const openBulkDelete = (defaultCat: StockOpnameCategory | 'ALL' = 'ALL', defaultDate?: string) => {
+    setBulkCategory(defaultCat);
+    if (defaultDate && defaultDate !== 'ALL') {
+      setBulkMode('date');
+      setBulkDate(defaultDate);
+      setBulkMonth(defaultDate.slice(0, 7));
+    } else {
+      setBulkMode('month');
+      setBulkMonth(availableMonths[0] || currentMonthISO());
+      setBulkDate(allUniqueDates[0] || '');
+    }
+    setBulkIncludeFinancials(false);
+    setBulkConfirmed(false);
+    setBulkDeleteOpen(true);
+  };
+
+  const handleBulkDelete = async () => {
+    if (!bulkConfirmed || bulkPreview.totalDocs === 0) return;
+    setBulkDeleting(true);
+    try {
+      const res = await bulkDeleteStockOpnameData({
+        items,
+        countEntries,
+        financials,
+        category: bulkCategory,
+        mode: bulkMode,
+        targetValue: bulkTargetValue,
+        includeFinancials: bulkIncludeFinancials,
+        actor: user,
+      });
+      setDrafts({});
+      if (bulkIncludeFinancials) setFinDrafts({});
+      setCatDateFilter('ALL');
+      setBulkDeleteOpen(false);
+      await onRefresh();
+      notify(
+        'success',
+        `Berhasil menghapus ${res.deletedItems} item, ${res.deletedCounts} entri lokasi${
+          bulkIncludeFinancials ? `, dan ${res.deletedFinancials} laporan keuangan` : ''
+        }.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      notify('error', msg || 'Gagal menghapus data Stock Opname.');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -864,6 +1010,16 @@ export function StockOpnameModule({
         subtitle="Template Excel 22 kolom lokasi, input cepat Android multi-lokasi, COGS Qty (Persediaan − Ending Stock), dan laporan margin real-time."
         action={
           <div className="flex items-center gap-2 flex-wrap">
+            {isManager && (items.length > 0 || countEntries.length > 0 || financials.length > 0) && (
+              <button
+                type="button"
+                onClick={() => openBulkDelete(activeCategory ?? 'ALL', activeCategory ? catDateFilter : undefined)}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 px-3.5 py-2 text-sm font-medium text-rose-300 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Hapus Data</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={exporting || items.length === 0}
@@ -1004,6 +1160,17 @@ export function StockOpnameModule({
                 <Download className="w-4 h-4" />
                 <span>Export {activeCategory}</span>
               </button>
+
+              {isManager && categoryCounts[activeCategory] > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openBulkDelete(activeCategory, catDateFilter)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 px-3 py-2 text-xs font-medium text-rose-300 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus Data {activeCategory}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-end gap-2.5">
@@ -2534,6 +2701,194 @@ export function StockOpnameModule({
         onConfirm={handleDeleteRow}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {/* Bulk Delete Modal (Beginning of Month Reset) */}
+      <Modal
+        open={bulkDeleteOpen}
+        onClose={() => {
+          if (!bulkDeleting) setBulkDeleteOpen(false);
+        }}
+        title="Hapus Data Stock Opname"
+        subtitle="Bersihkan data lama per bulan, tanggal, atau semua data sebelum mengunggah data baru di awal bulan."
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-300">Kategori</span>
+              <select
+                value={bulkCategory}
+                onChange={(e) => {
+                  setBulkCategory(e.target.value as StockOpnameCategory | 'ALL');
+                  setBulkConfirmed(false);
+                }}
+                className={inputClass}
+              >
+                <option value="ALL">Semua Kategori (Bakery, Hot Food, Pack)</option>
+                {STOCK_OPNAME_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {STOCK_OPNAME_CATEGORY_LABELS[cat]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-300">Periode yang Dihapus</span>
+              <select
+                value={bulkMode}
+                onChange={(e) => {
+                  setBulkMode(e.target.value as 'month' | 'date' | 'all');
+                  setBulkConfirmed(false);
+                }}
+                className={inputClass}
+              >
+                <option value="month">Per Bulan</option>
+                <option value="date">Per Tanggal Opname</option>
+                <option value="all">Semua Tanggal (Reset Total)</option>
+              </select>
+            </label>
+          </div>
+
+          {bulkMode === 'month' && (
+            <label className="block space-y-1.5">
+              <span className="block text-xs font-medium text-slate-300">Pilih Bulan</span>
+              {availableMonths.length > 0 ? (
+                <select
+                  value={bulkMonth}
+                  onChange={(e) => {
+                    setBulkMonth(e.target.value);
+                    setBulkConfirmed(false);
+                  }}
+                  className={`${inputClass} font-mono`}
+                >
+                  {availableMonths.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="month"
+                  value={bulkMonth}
+                  onChange={(e) => {
+                    setBulkMonth(e.target.value);
+                    setBulkConfirmed(false);
+                  }}
+                  className={`${inputClass} font-mono`}
+                />
+              )}
+            </label>
+          )}
+
+          {bulkMode === 'date' && (
+            <label className="block space-y-1.5">
+              <span className="block text-xs font-medium text-slate-300">Pilih Tanggal Opname</span>
+              <select
+                value={bulkDate}
+                onChange={(e) => {
+                  setBulkDate(e.target.value);
+                  setBulkConfirmed(false);
+                }}
+                className={`${inputClass} font-mono`}
+              >
+                <option value="">-- Pilih tanggal --</option>
+                {allUniqueDates.map((d) => (
+                  <option key={d} value={d}>
+                    {formatDateID(d)} ({d})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label className="flex items-start gap-2.5 rounded-lg bg-[#0B1120] border border-[#1F2D45] p-3 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkIncludeFinancials}
+              onChange={(e) => {
+                setBulkIncludeFinancials(e.target.checked);
+                setBulkConfirmed(false);
+              }}
+              className="mt-0.5"
+            />
+            <span>
+              Ikut hapus data <strong className="text-slate-100">Laporan Keuangan</strong> yang sesuai periode &amp; kategori ({bulkPreview.financialsCount} dokumen ditemukan).
+            </span>
+          </label>
+
+          {/* Live Summary Preview */}
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3.5 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Ringkasan Data yang Akan Dihapus Permanen</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-[#0B1120]/80 border border-rose-500/20 py-2 px-1">
+                <div className="text-base font-mono font-bold text-rose-200 tabular-nums">
+                  {bulkPreview.itemsCount}
+                </div>
+                <div className="text-[10px] text-slate-400">Item SKU</div>
+              </div>
+              <div className="rounded-lg bg-[#0B1120]/80 border border-rose-500/20 py-2 px-1">
+                <div className="text-base font-mono font-bold text-rose-200 tabular-nums">
+                  {bulkPreview.countsCount}
+                </div>
+                <div className="text-[10px] text-slate-400">Entri Lokasi</div>
+              </div>
+              <div className="rounded-lg bg-[#0B1120]/80 border border-rose-500/20 py-2 px-1">
+                <div className="text-base font-mono font-bold text-rose-200 tabular-nums">
+                  {bulkIncludeFinancials ? bulkPreview.financialsCount : 0}
+                </div>
+                <div className="text-[10px] text-slate-400">Lap. Keuangan</div>
+              </div>
+            </div>
+            {bulkPreview.totalDocs === 0 && (
+              <p className="text-[11px] text-slate-300 text-center pt-1">
+                Tidak ada data yang cocok dengan pilihan di atas.
+              </p>
+            )}
+          </div>
+
+          <label className="flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkConfirmed}
+              disabled={bulkPreview.totalDocs === 0}
+              onChange={(e) => setBulkConfirmed(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Saya memahami bahwa data yang dipilih akan dihapus permanen dari Firestore dan tidak dapat dibatalkan.
+            </span>
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#1F2D45]">
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={() => setBulkDeleteOpen(false)}
+              className={btnSecondaryClass}
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting || !bulkConfirmed || bulkPreview.totalDocs === 0}
+              onClick={handleBulkDelete}
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2 text-sm font-semibold text-white transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>
+                {bulkDeleting
+                  ? 'Menghapus...'
+                  : `Hapus Permanen (${bulkPreview.totalDocs})`}
+              </span>
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -219,7 +219,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
 
     setSaving(true);
     try {
-      const id = editing ? editing.id : `sch_${form.date}_${emp.id.slice(0, 12)}`;
+      const id = editing ? editing.id : `sch_${form.date}_${emp.id.slice(0, 64)}`;
       await saveDocument(
         'workSchedules',
         id,

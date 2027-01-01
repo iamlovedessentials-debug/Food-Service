@@ -15,6 +15,8 @@ import {
   ArrowDown,
   ArrowUpDown,
   Layers,
+  Database,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ALL_SECTIONS,
@@ -33,9 +35,11 @@ import {
   getUpcomingBirthdays,
 } from '../../utils/format';
 import {
+  fetchEmployeesFromFirestore,
   logAudit,
   removeDocument,
   removeEmployeeHighlight,
+  restoreMissingEmployeesFromHighlights,
   saveDocument,
   syncAllEmployeeHighlights,
   syncEmployeeHighlight,
@@ -109,6 +113,8 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
   const [deleting, setDeleting] = useState<Employee | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingHighlights, setSyncingHighlights] = useState(false);
+  const [loadingFirestore, setLoadingFirestore] = useState(false);
+  const [restoringFromHighlights, setRestoringFromHighlights] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -160,9 +166,27 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
     return employees.some((e) => !hIds.has(e.id));
   }, [canManage, employees, highlights]);
 
+  const missingFromEmployees = useMemo(() => {
+    if (!canManage || highlights.length === 0) return [];
+    const empIds = new Set(employees.map((e) => e.id));
+    const empCodes = new Set(
+      employees.map((e) => (e.employeeCode || '').trim().toLowerCase()).filter(Boolean),
+    );
+    const seen = new Set<string>();
+    return highlights.filter((h) => {
+      const code = (h.employeeCode || '').trim().toLowerCase();
+      if (empIds.has(h.employeeId) || (code && empCodes.has(code))) return false;
+      const dedupKey = h.employeeId || code || h.id;
+      if (seen.has(dedupKey)) return false;
+      seen.add(dedupKey);
+      return true;
+    });
+  }, [canManage, employees, highlights]);
+
   const openFromHighlight = (h: EmployeeHighlight) => {
+    const hCode = (h.employeeCode || '').toLowerCase();
     const match = employees.find(
-      (e) => e.id === h.employeeId || e.employeeCode.toLowerCase() === h.employeeCode.toLowerCase(),
+      (e) => e.id === h.employeeId || (hCode && (e.employeeCode || '').toLowerCase() === hCode),
     );
     if (match) {
       setViewingHighlight(null);
@@ -211,6 +235,72 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
       notify('error', 'Gagal menyinkronkan sorotan karyawan.');
     } finally {
       setSyncingHighlights(false);
+    }
+  };
+
+  const handleLoadFromFirestore = async () => {
+    setLoadingFirestore(true);
+    try {
+      const result = await fetchEmployeesFromFirestore();
+      await onRefresh();
+      if (result.totalEmployees === 0 && result.highlightsCount === 0) {
+        notify('info', 'Belum ada dokumen karyawan di Firestore (koleksi employees masih kosong).');
+      } else if (result.totalEmployees === 0 && result.highlightsCount > 0) {
+        notify(
+          'info',
+          `Koleksi employees kosong, namun ditemukan ${result.highlightsCount} data pada sorotan karyawan. Gunakan tombol Pulihkan dari Sorotan.`,
+        );
+      } else if (result.productionCount === 0 && result.demoCount > 0) {
+        notify(
+          'info',
+          `Ditemukan ${result.totalEmployees} data karyawan di Firestore (${result.demoCount} data contoh). Aktifkan Tampilkan Data Contoh di Pengaturan jika tidak muncul.`,
+        );
+      } else {
+        notify(
+          'success',
+          `Berhasil memuat ${result.totalEmployees} data karyawan dari Firestore (${result.productionCount} produksi, ${result.demoCount} contoh).`,
+        );
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      const isPermission = rawMsg.toLowerCase().includes('permission');
+      notify(
+        'error',
+        isPermission
+          ? 'Akses membaca data karyawan di Firestore ditolak. Periksa status akun atau izin Anda.'
+          : 'Gagal memuat data karyawan dari Firestore. Periksa koneksi internet lalu coba lagi.',
+      );
+    } finally {
+      setLoadingFirestore(false);
+    }
+  };
+
+  const handleRestoreFromHighlights = async () => {
+    if (missingFromEmployees.length === 0) return;
+    setRestoringFromHighlights(true);
+    try {
+      const restoredCount = await restoreMissingEmployeesFromHighlights(
+        missingFromEmployees,
+        employees,
+        user,
+      );
+      await onRefresh();
+      if (restoredCount > 0) {
+        notify(
+          'success',
+          `Berhasil memulihkan ${restoredCount} data karyawan dari sorotan Firestore. Lengkapi kontak/data pribadi bila diperlukan.`,
+        );
+      } else {
+        notify('info', 'Tidak ada data karyawan tambahan yang perlu dipulihkan.');
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      notify(
+        'error',
+        rawMsg || 'Gagal memulihkan data karyawan dari sorotan Firestore.',
+      );
+    } finally {
+      setRestoringFromHighlights(false);
     }
   };
 
@@ -277,8 +367,8 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
     }
   };
 
-  const getPositionRank = (title: string): number => {
-    const t = title.toLowerCase();
+  const getPositionRank = (title?: string): number => {
+    const t = (title || '').toLowerCase();
     if (t.includes('manager') || t.includes('manajer') || t.includes('head') || t.includes('direktur')) {
       return 0;
     }
@@ -301,7 +391,7 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
 
   const positions = useMemo(
     () =>
-      Array.from(new Set(employees.map((e) => e.jobPosition))).sort(
+      Array.from(new Set(employees.map((e) => e.jobPosition || '').filter(Boolean))).sort(
         (a, b) => getPositionRank(a) - getPositionRank(b) || a.localeCompare(b),
       ),
     [employees],
@@ -311,25 +401,35 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
     const q = search.trim().toLowerCase();
     const dir = sortDir === 'asc' ? 1 : -1;
     const list = employees.filter((e) => {
-      if (sectionFilter !== 'ALL' && e.departmentSection !== sectionFilter) return false;
-      if (positionFilter !== 'ALL' && e.jobPosition !== positionFilter) return false;
+      const sec = e.departmentSection || '';
+      const pos = e.jobPosition || '';
+      const name = e.fullName || '';
+      const code = e.employeeCode || '';
+      if (sectionFilter !== 'ALL' && sec !== sectionFilter) return false;
+      if (positionFilter !== 'ALL' && pos !== positionFilter) return false;
       if (!q) return true;
       return (
-        e.fullName.toLowerCase().includes(q) ||
-        e.employeeCode.toLowerCase().includes(q) ||
-        e.jobPosition.toLowerCase().includes(q) ||
+        name.toLowerCase().includes(q) ||
+        code.toLowerCase().includes(q) ||
+        pos.toLowerCase().includes(q) ||
         (e.email || '').toLowerCase().includes(q)
       );
     });
 
     return [...list].sort((a, b) => {
-      const secRankA = SECTION_ORDER[a.departmentSection] ?? 99;
-      const secRankB = SECTION_ORDER[b.departmentSection] ?? 99;
-      const posRankA = getPositionRank(a.jobPosition);
-      const posRankB = getPositionRank(b.jobPosition);
-      const cmpPos = a.jobPosition.localeCompare(b.jobPosition, 'id');
-      const cmpSec = a.departmentSection.localeCompare(b.departmentSection, 'id');
-      const cmpName = a.fullName.localeCompare(b.fullName, 'id');
+      const secA = a.departmentSection || '';
+      const secB = b.departmentSection || '';
+      const posA = a.jobPosition || '';
+      const posB = b.jobPosition || '';
+      const nameA = a.fullName || '';
+      const nameB = b.fullName || '';
+      const secRankA = SECTION_ORDER[secA] ?? 99;
+      const secRankB = SECTION_ORDER[secB] ?? 99;
+      const posRankA = getPositionRank(posA);
+      const posRankB = getPositionRank(posB);
+      const cmpPos = posA.localeCompare(posB, 'id');
+      const cmpSec = secA.localeCompare(secB, 'id');
+      const cmpName = nameA.localeCompare(nameB, 'id');
 
       let res = 0;
       if (sortBy === 'section_position') {
@@ -530,6 +630,15 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
         subtitle={`Database terpusat departemen Food Service · ${filtered.length} dari ${employees.length} karyawan`}
         action={
           <>
+            <button
+              type="button"
+              onClick={handleLoadFromFirestore}
+              disabled={loadingFirestore}
+              className={btnSecondaryClass}
+            >
+              <Database className={`w-4 h-4 text-[#E5C158] ${loadingFirestore ? 'animate-pulse' : ''}`} />
+              <span>{loadingFirestore ? 'Memuat...' : 'Muat dari Firestore'}</span>
+            </button>
             {needsHighlightSync && (
               <button
                 type="button"
@@ -556,6 +665,32 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
           </>
         }
       />
+
+      {canManage && missingFromEmployees.length > 0 && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-sm font-medium text-amber-200">
+              Ditemukan {missingFromEmployees.length} data karyawan di sorotan Firestore yang belum ada di daftar utama.
+            </p>
+            <p className="text-xs text-amber-200/75">
+              Anda dapat memulihkannya kembali ke database karyawan utama tanpa menimpa data yang sudah ada.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRestoreFromHighlights}
+            disabled={restoringFromHighlights}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0B1120] font-semibold px-4 py-2 text-xs transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
+          >
+            <RotateCcw className={`w-3.5 h-3.5 ${restoringFromHighlights ? 'animate-spin' : ''}`} />
+            <span>
+              {restoringFromHighlights
+                ? 'Memulihkan...'
+                : `Pulihkan dari Sorotan (${missingFromEmployees.length})`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Visible-to-ALL Highlights: Upcoming Birthdays & Expiring Contracts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -803,11 +938,39 @@ export function EmployeesModule({ user, employees, highlights, onRefresh, notify
               : 'Tidak ada karyawan yang cocok dengan filter pencarian Anda.'
           }
           action={
-            canManage && employees.length === 0 ? (
-              <button type="button" onClick={openCreate} className={btnPrimaryClass}>
-                <Plus className="w-4 h-4" />
-                <span>Tambah Karyawan</span>
-              </button>
+            employees.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleLoadFromFirestore}
+                  disabled={loadingFirestore}
+                  className={btnSecondaryClass}
+                >
+                  <Database className={`w-4 h-4 text-[#E5C158] ${loadingFirestore ? 'animate-pulse' : ''}`} />
+                  <span>{loadingFirestore ? 'Memuat...' : 'Muat dari Firestore'}</span>
+                </button>
+                {canManage && missingFromEmployees.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreFromHighlights}
+                    disabled={restoringFromHighlights}
+                    className={btnSecondaryClass}
+                  >
+                    <RotateCcw className="w-4 h-4 text-amber-400" />
+                    <span>
+                      {restoringFromHighlights
+                        ? 'Memulihkan...'
+                        : `Pulihkan (${missingFromEmployees.length})`}
+                    </span>
+                  </button>
+                )}
+                {canManage && (
+                  <button type="button" onClick={openCreate} className={btnPrimaryClass}>
+                    <Plus className="w-4 h-4" />
+                    <span>Tambah Karyawan</span>
+                  </button>
+                )}
+              </div>
             ) : undefined
           }
         />

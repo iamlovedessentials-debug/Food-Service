@@ -800,12 +800,16 @@ export default function App() {
                     type="button"
                     onClick={async () => {
                       if (!auth.currentUser) return;
-                      await auth.currentUser.reload();
-                      if (auth.currentUser.emailVerified) {
-                        setEmailUnverified(false);
-                        notify('success', 'Terima kasih! Alamat email Anda sudah terverifikasi.');
-                      } else {
-                        notify('info', 'Email belum terverifikasi. Klik tautan di kotak masuk Anda terlebih dahulu.');
+                      try {
+                        await auth.currentUser.reload();
+                        if (auth.currentUser.emailVerified) {
+                          setEmailUnverified(false);
+                          notify('success', 'Terima kasih! Alamat email Anda sudah terverifikasi.');
+                        } else {
+                          notify('info', 'Email belum terverifikasi. Klik tautan di kotak masuk Anda terlebih dahulu.');
+                        }
+                      } catch {
+                        notify('error', 'Gagal memeriksa status verifikasi. Periksa koneksi internet Anda.');
                       }
                     }}
                     className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#293548] border border-[#293548] text-xs font-medium text-slate-200 cursor-pointer"

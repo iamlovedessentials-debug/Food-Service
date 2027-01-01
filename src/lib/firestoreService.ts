@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  ALL_SECTIONS,
   BOOTSTRAPPED_ADMIN_EMAIL,
   DEFAULT_PUBLIC_BRANDING,
   GENERATED_ASSETS,
@@ -21,8 +22,10 @@ import {
   type AuditLog,
   type DashboardSlide,
   type Department,
+  type DepartmentSection,
   type Employee,
   type EmployeeHighlight,
+  type EmploymentStatus,
   type LeaveRequest,
   type MedicalCheckup,
   type OrgPosition,
@@ -248,6 +251,116 @@ export async function pushNotification(entry: Omit<SystemNotification, 'id' | 'c
   }
 }
 
+// --- Employee & Highlight Normalization (handles partial/legacy Console docs safely) ---
+const VALID_EMPLOYMENT_STATUSES: EmploymentStatus[] = ['Tetap', 'Kontrak', 'Harian', 'Nonaktif'];
+const VALID_IMG_RE = /^(\/src\/assets\/|https?:\/\/|data:image\/(jpeg|jpg|png|webp);base64,).*/;
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function toSafeString(val: unknown, fallback = ''): string {
+  return typeof val === 'string' ? val.trim() : fallback;
+}
+
+function toSafeSection(val: unknown): DepartmentSection {
+  return typeof val === 'string' && (ALL_SECTIONS as readonly string[]).includes(val)
+    ? (val as DepartmentSection)
+    : 'Bread and Donut';
+}
+
+function toSafeEmploymentStatus(val: unknown): EmploymentStatus {
+  return typeof val === 'string' && (VALID_EMPLOYMENT_STATUSES as readonly string[]).includes(val)
+    ? (val as EmploymentStatus)
+    : 'Tetap';
+}
+
+function toSafePhotoUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 120000) return '';
+  return VALID_IMG_RE.test(trimmed) ? trimmed : '';
+}
+
+export function normalizeEmployeeDoc(id: string, raw: Record<string, unknown>): Employee {
+  const employmentStatus = toSafeEmploymentStatus(raw.employmentStatus);
+  const fullName =
+    toSafeString(raw.fullName) ||
+    toSafeString(raw.name) ||
+    toSafeString(raw.displayName) ||
+    'Tanpa Nama';
+  const employeeCode =
+    toSafeString(raw.employeeCode) ||
+    toSafeString(raw.nik) ||
+    toSafeString(raw.code) ||
+    id.slice(0, 40);
+  const jobPosition =
+    toSafeString(raw.jobPosition) ||
+    toSafeString(raw.position) ||
+    toSafeString(raw.jabatan) ||
+    'Staff';
+  const rawStart = toSafeString(raw.startDate);
+  const startDate = rawStart.length >= 4 && rawStart.length <= 20 ? rawStart : todayISO();
+  const gender: 'Laki-laki' | 'Perempuan' = raw.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
+  const isActive =
+    typeof raw.isActive === 'boolean' ? raw.isActive : employmentStatus !== 'Nonaktif';
+
+  return {
+    id,
+    employeeCode: employeeCode.slice(0, 40),
+    fullName: fullName.slice(0, 120),
+    photoUrl: toSafePhotoUrl(raw.photoUrl),
+    gender,
+    dateOfBirth: toSafeString(raw.dateOfBirth).slice(0, 20),
+    phone: toSafeString(raw.phone).slice(0, 40),
+    email: toSafeString(raw.email).slice(0, 200),
+    address: toSafeString(raw.address).slice(0, 400),
+    jobPosition: jobPosition.slice(0, 100),
+    departmentSection: toSafeSection(raw.departmentSection),
+    startDate,
+    employmentStatus,
+    supervisorId: toSafeString(raw.supervisorId).slice(0, 128),
+    supervisorName: toSafeString(raw.supervisorName).slice(0, 120),
+    emergencyContact: toSafeString(raw.emergencyContact).slice(0, 180),
+    notes: toSafeString(raw.notes).slice(0, 1000),
+    linkedUserId: toSafeString(raw.linkedUserId).slice(0, 128),
+    isActive,
+    isDemo: raw.isDemo === true,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+export function normalizeEmployeeHighlightDoc(
+  id: string,
+  raw: Record<string, unknown>,
+): EmployeeHighlight {
+  const employmentStatus = toSafeEmploymentStatus(raw.employmentStatus);
+  const rawStart = toSafeString(raw.startDate);
+  const startDate = rawStart.length >= 4 && rawStart.length <= 20 ? rawStart : todayISO();
+  const birthMonth =
+    typeof raw.birthMonth === 'number' && raw.birthMonth >= 1 && raw.birthMonth <= 12
+      ? raw.birthMonth
+      : undefined;
+  const birthDay =
+    typeof raw.birthDay === 'number' && raw.birthDay >= 1 && raw.birthDay <= 31
+      ? raw.birthDay
+      : undefined;
+
+  return {
+    id,
+    employeeId: toSafeString(raw.employeeId) || id,
+    employeeCode: (toSafeString(raw.employeeCode) || id).slice(0, 40),
+    fullName: (toSafeString(raw.fullName) || 'Tanpa Nama').slice(0, 120),
+    photoUrl: toSafePhotoUrl(raw.photoUrl),
+    jobPosition: (toSafeString(raw.jobPosition) || 'Staff').slice(0, 100),
+    departmentSection: toSafeSection(raw.departmentSection),
+    employmentStatus,
+    ...(birthMonth !== undefined ? { birthMonth } : {}),
+    ...(birthDay !== undefined ? { birthDay } : {}),
+    startDate,
+    isActive: typeof raw.isActive === 'boolean' ? raw.isActive : employmentStatus !== 'Nonaktif',
+    isDemo: raw.isDemo === true,
+  };
+}
+
 // --- Loaders (RBAC-compliant queries!) ---
 export async function loadAppData(user: UserAccount) {
   const isMgrOrAdmin = user.role === 'admin' || user.role === 'department_manager';
@@ -294,9 +407,12 @@ export async function loadAppData(user: UserAccount) {
     safeList<Department>('departments', async () =>
       mapDocs<Department>(await getDocs(query(collection(db, 'departments'), limit(20)))),
     ),
-    safeList<Employee>('employees', async () =>
-      mapDocs<Employee>(await getDocs(query(collection(db, 'employees'), limit(300)))),
-    ),
+    safeList<Employee>('employees', async () => {
+      const snap = await getDocs(query(collection(db, 'employees'), limit(1000)));
+      return snap.docs.map((d) =>
+        normalizeEmployeeDoc(d.id, (d.data() || {}) as Record<string, unknown>),
+      );
+    }),
     safeList<OrgPosition>('orgPositions', async () =>
       mapDocs<OrgPosition>(await getDocs(query(collection(db, 'orgPositions'), limit(100)))),
     ),
@@ -351,9 +467,12 @@ export async function loadAppData(user: UserAccount) {
     safeList<DashboardSlide>('dashboardSlides', async () =>
       mapDocs<DashboardSlide>(await getDocs(query(collection(db, 'dashboardSlides'), limit(30)))),
     ),
-    safeList<EmployeeHighlight>('employeeHighlights', async () =>
-      mapDocs<EmployeeHighlight>(await getDocs(query(collection(db, 'employeeHighlights'), limit(300)))),
-    ),
+    safeList<EmployeeHighlight>('employeeHighlights', async () => {
+      const snap = await getDocs(query(collection(db, 'employeeHighlights'), limit(1000)));
+      return snap.docs.map((d) =>
+        normalizeEmployeeHighlightDoc(d.id, (d.data() || {}) as Record<string, unknown>),
+      );
+    }),
     safeList<ActivityPhoto>('activityGallery', async () =>
       mapDocs<ActivityPhoto>(await getDocs(query(collection(db, 'activityGallery'), limit(120)))),
     ),
@@ -374,48 +493,57 @@ export async function loadAppData(user: UserAccount) {
     ),
   ]);
 
+  const safeStr = (v: unknown) => (typeof v === 'string' ? v : '');
   const sortByDateDesc = <T extends { createdAt?: string }>(arr: T[]) =>
-    [...arr].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    [...arr].sort((a, b) => safeStr(b.createdAt).localeCompare(safeStr(a.createdAt)));
 
   const priorityRank: Record<string, number> = { urgent: 0, important: 1, normal: 2 };
   const sortedAnnouncements = [...announcements].sort((a, b) => {
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
     const pDiff = (priorityRank[a.priority] ?? 2) - (priorityRank[b.priority] ?? 2);
     if (pDiff !== 0) return pDiff;
-    return (b.createdAt || '').localeCompare(a.createdAt || '');
+    return safeStr(b.createdAt).localeCompare(safeStr(a.createdAt));
   });
 
   return {
     departments,
-    employees: [...employees].sort((a, b) => a.fullName.localeCompare(b.fullName)),
-    orgPositions: [...orgPositions].sort((a, b) => a.level - b.level || a.sortOrder - b.sortOrder),
-    salesRecords: [...salesRecords].sort((a, b) => b.date.localeCompare(a.date)),
-    workSchedules: [...workSchedules].sort((a, b) => a.date.localeCompare(b.date)),
+    employees: [...employees].sort((a, b) => safeStr(a.fullName).localeCompare(safeStr(b.fullName))),
+    orgPositions: [...orgPositions].sort(
+      (a, b) => (a.level ?? 0) - (b.level ?? 0) || (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+    ),
+    salesRecords: [...salesRecords].sort((a, b) => safeStr(b.date).localeCompare(safeStr(a.date))),
+    workSchedules: [...workSchedules].sort((a, b) => safeStr(a.date).localeCompare(safeStr(b.date))),
     leaveRequests: sortByDateDesc(leaveRequests),
-    medicalCheckups: [...medicalCheckups].sort((a, b) => a.checkupDate.localeCompare(b.checkupDate)),
+    medicalCheckups: [...medicalCheckups].sort((a, b) =>
+      safeStr(a.checkupDate).localeCompare(safeStr(b.checkupDate)),
+    ),
     performanceAssessments: [...performanceAssessments].sort((a, b) =>
-      b.periodMonth.localeCompare(a.periodMonth),
+      safeStr(b.periodMonth).localeCompare(safeStr(a.periodMonth)),
     ),
     notifications: sortByDateDesc(notifications),
     auditLogs: sortByDateDesc(auditLogs),
     users,
-    dashboardSlides: [...dashboardSlides].sort((a, b) => a.sortOrder - b.sortOrder),
-    employeeHighlights: [...employeeHighlights].sort((a, b) => a.fullName.localeCompare(b.fullName)),
+    dashboardSlides: [...dashboardSlides].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)),
+    employeeHighlights: [...employeeHighlights].sort((a, b) =>
+      safeStr(a.fullName).localeCompare(safeStr(b.fullName)),
+    ),
     activityGallery: sortByDateDesc(activityGallery),
-    rawMaterialStock: [...rawMaterialStock].sort((a, b) => a.name.localeCompare(b.name)),
+    rawMaterialStock: [...rawMaterialStock].sort((a, b) =>
+      safeStr(a.name).localeCompare(safeStr(b.name)),
+    ),
     announcements: sortedAnnouncements,
     stockOpnameItems: [...stockOpnameItems].sort(
       (a, b) =>
-        b.opnameDate.localeCompare(a.opnameDate) ||
-        a.category.localeCompare(b.category) ||
-        a.rowNo - b.rowNo ||
-        a.sku.localeCompare(b.sku),
+        safeStr(b.opnameDate).localeCompare(safeStr(a.opnameDate)) ||
+        safeStr(a.category).localeCompare(safeStr(b.category)) ||
+        (a.rowNo ?? 0) - (b.rowNo ?? 0) ||
+        safeStr(a.sku).localeCompare(safeStr(b.sku)),
     ),
     stockOpnameCounts: sortByDateDesc(stockOpnameCounts),
     stockOpnameFinancials: [...stockOpnameFinancials].sort(
       (a, b) =>
-        b.periodMonth.localeCompare(a.periodMonth) ||
-        a.category.localeCompare(b.category),
+        safeStr(b.periodMonth).localeCompare(safeStr(a.periodMonth)) ||
+        safeStr(a.category).localeCompare(safeStr(b.category)),
     ),
     setting: settings[0] || {
       id: 'global',
@@ -426,6 +554,123 @@ export async function loadAppData(user: UserAccount) {
       demoSeeded: false,
     },
   };
+}
+
+// --- Direct Firestore Employee Pull & Highlight Recovery ---
+export async function fetchEmployeesFromFirestore(): Promise<{
+  employees: Employee[];
+  employeeHighlights: EmployeeHighlight[];
+  totalEmployees: number;
+  productionCount: number;
+  demoCount: number;
+  highlightsCount: number;
+}> {
+  try {
+    const [empSnap, hlSnap] = await Promise.all([
+      getDocs(query(collection(db, 'employees'), limit(1000))),
+      getDocs(query(collection(db, 'employeeHighlights'), limit(1000))),
+    ]);
+    const employees = empSnap.docs
+      .map((d) => normalizeEmployeeDoc(d.id, (d.data() || {}) as Record<string, unknown>))
+      .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+    const employeeHighlights = hlSnap.docs
+      .map((d) => normalizeEmployeeHighlightDoc(d.id, (d.data() || {}) as Record<string, unknown>))
+      .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+    const demoCount = employees.filter((e) => e.isDemo).length;
+    return {
+      employees,
+      employeeHighlights,
+      totalEmployees: employees.length,
+      productionCount: employees.length - demoCount,
+      demoCount,
+      highlightsCount: employeeHighlights.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'employees');
+  }
+}
+
+export async function restoreMissingEmployeesFromHighlights(
+  highlights: EmployeeHighlight[],
+  existingEmployees: Employee[],
+  actor: UserAccount,
+): Promise<number> {
+  if (actor.role !== 'admin' && actor.role !== 'department_manager') {
+    throw new Error('Hanya Admin atau Manajer Departemen yang dapat memulihkan data karyawan.');
+  }
+
+  const existingIds = new Set(existingEmployees.map((e) => e.id));
+  const existingCodes = new Set(
+    existingEmployees.map((e) => (e.employeeCode || '').trim().toLowerCase()).filter(Boolean),
+  );
+
+  const seenTargetIds = new Set<string>();
+  const toRestore: Array<{ id: string; data: Omit<Employee, 'id'> }> = [];
+  const now = new Date().toISOString();
+
+  highlights.forEach((h, idx) => {
+    const codeKey = (h.employeeCode || '').trim().toLowerCase();
+    if (existingIds.has(h.employeeId) || (codeKey && existingCodes.has(codeKey))) return;
+
+    const candidateId = VALID_DOC_ID_RE.test(h.employeeId)
+      ? h.employeeId
+      : VALID_DOC_ID_RE.test(h.id)
+        ? h.id
+        : `emp_rec_${Date.now()}_${idx}`;
+    if (existingIds.has(candidateId) || seenTargetIds.has(candidateId)) return;
+    seenTargetIds.add(candidateId);
+
+    const employmentStatus = toSafeEmploymentStatus(h.employmentStatus);
+    const rawStart = toSafeString(h.startDate);
+    const payload: Omit<Employee, 'id'> = {
+      employeeCode: (toSafeString(h.employeeCode) || candidateId).slice(0, 40),
+      fullName: (toSafeString(h.fullName) || 'Tanpa Nama').slice(0, 120),
+      photoUrl: toSafePhotoUrl(h.photoUrl),
+      gender: 'Laki-laki',
+      dateOfBirth: '',
+      phone: '',
+      email: '',
+      address: '',
+      jobPosition: (toSafeString(h.jobPosition) || 'Staff').slice(0, 100),
+      departmentSection: toSafeSection(h.departmentSection),
+      startDate: rawStart.length >= 4 && rawStart.length <= 20 ? rawStart : todayISO(),
+      employmentStatus,
+      supervisorName: '',
+      emergencyContact: '',
+      notes: 'Dipulihkan dari data sorotan karyawan Firestore. Lengkapi data pribadi jika diperlukan.',
+      linkedUserId: '',
+      isActive: typeof h.isActive === 'boolean' ? h.isActive : employmentStatus !== 'Nonaktif',
+      isDemo: h.isDemo === true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    toRestore.push({ id: candidateId, data: payload });
+  });
+
+  if (toRestore.length === 0) return 0;
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < toRestore.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      toRestore.slice(i, i + chunkSize).forEach(({ id, data }) => {
+        batch.set(doc(db, 'employees', id), stripUndefined(data as Record<string, unknown>));
+      });
+      await batch.commit();
+    }
+    await logAudit({
+      action: 'RESTORE_EMPLOYEES_FROM_HIGHLIGHTS',
+      module: 'Manajemen Karyawan',
+      entityId: 'batch_restore',
+      summary: `Memulihkan ${toRestore.length} data karyawan dari koleksi employeeHighlights Firestore.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+    return toRestore.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'employees');
+  }
 }
 
 // --- Employee Highlight Sync (Non-PII birthdays & expiring contracts visible to all users) ---
@@ -1243,19 +1488,20 @@ export async function purgeDemoData(actor: UserAccount) {
     'stockOpnameFinancials',
   ];
   try {
-    const batch = writeBatch(db);
+    const ops: Array<{ type: 'set' | 'delete'; ref: ReturnType<typeof doc>; data?: Record<string, unknown> }> = [];
     let count = 0;
     for (const c of cols) {
       const snap = await getDocs(query(collection(db, c), where('isDemo', '==', true), limit(250)));
       snap.docs.forEach((d) => {
-        batch.delete(doc(db, c, d.id));
+        ops.push({ type: 'delete', ref: doc(db, c, d.id) });
         count++;
       });
     }
     if (isAdminActor) {
-      batch.set(
-        doc(db, 'settings', 'global'),
-        {
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'settings', 'global'),
+        data: {
           departmentName: 'Food Service Department',
           storeName: 'Grand Fresh Supermarket',
           currency: 'IDR',
@@ -1263,10 +1509,16 @@ export async function purgeDemoData(actor: UserAccount) {
           demoSeeded: false,
           updatedAt: new Date().toISOString(),
         },
-        { merge: true },
-      );
+      });
     }
-    await batch.commit();
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((op) => {
+        if (op.type === 'delete') batch.delete(op.ref);
+        else if (op.data) batch.set(op.ref, op.data, { merge: true });
+      });
+      await batch.commit();
+    }
     await logAudit({
       action: 'PURGE_DEMO_DATA',
       module: 'Pengaturan',
@@ -1297,9 +1549,10 @@ export async function batchUpsertStockOpnameItems(params: {
   sourceFile: string;
   replaceExistingForDate: boolean;
   existingItems: StockOpnameItem[];
+  existingCounts?: StockOpnameCountEntry[];
   actor: UserAccount;
 }): Promise<number> {
-  const { category, opnameDate, rows, sourceFile, replaceExistingForDate, existingItems, actor } = params;
+  const { category, opnameDate, rows, sourceFile, replaceExistingForDate, existingItems, existingCounts, actor } = params;
   const now = new Date().toISOString();
 
   try {
@@ -1394,6 +1647,7 @@ export async function batchUpsertStockOpnameItems(params: {
 
       // Sync each populated column from the 22-location Excel template into stockOpnameCounts
       if (hasImportedLocCounts) {
+        const nextEntryIds = new Set(dedupedLocCounts.map((lc) => lc.entryId));
         dedupedLocCounts.forEach((lc) => {
           const entryPayload: Omit<StockOpnameCountEntry, 'id'> = {
             itemId: id,
@@ -1416,6 +1670,15 @@ export async function batchUpsertStockOpnameItems(params: {
             data: stripUndefined(entryPayload as Record<string, unknown>),
           });
         });
+
+        // Remove stale Excel-synced location docs (soce_*) cleared in the new upload
+        if (existingCounts) {
+          existingCounts
+            .filter((ec) => ec.itemId === id && ec.id.startsWith('soce_') && !nextEntryIds.has(ec.id))
+            .forEach((staleEc) => {
+              ops.push({ type: 'delete', ref: doc(db, 'stockOpnameCounts', staleEc.id) });
+            });
+        }
       }
     });
 
@@ -1722,6 +1985,134 @@ export async function deleteStockOpnameCountEntryAndSync(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `stockOpnameCounts/${entry.id}`);
+  }
+}
+
+export async function deleteStockOpnameItemAndCounts(params: {
+  item: StockOpnameItem;
+  actor: UserAccount;
+}): Promise<void> {
+  const { item, actor } = params;
+  try {
+    const countsSnap = await getDocs(
+      query(collection(db, 'stockOpnameCounts'), where('itemId', '==', item.id), limit(400)),
+    );
+    const refs = [
+      doc(db, 'stockOpnameItems', item.id),
+      ...countsSnap.docs.map((d) => doc(db, 'stockOpnameCounts', d.id)),
+    ];
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+
+    await logAudit({
+      action: 'STOCK_OPNAME_ITEM_DELETE',
+      module: 'Stock Opname',
+      entityId: item.id,
+      summary: `[${item.category}] Menghapus SKU ${item.sku} beserta ${countsSnap.docs.length} entri lokasi terkait.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `stockOpnameItems/${item.id}`);
+  }
+}
+
+export async function bulkDeleteStockOpnameData(params: {
+  items: StockOpnameItem[];
+  countEntries: StockOpnameCountEntry[];
+  financials: StockOpnameFinancial[];
+  category: StockOpnameCategory | 'ALL';
+  mode: 'month' | 'date' | 'all';
+  targetValue?: string;
+  includeFinancials: boolean;
+  actor: UserAccount;
+}): Promise<{ deletedItems: number; deletedCounts: number; deletedFinancials: number }> {
+  const {
+    items,
+    countEntries,
+    financials,
+    category,
+    mode,
+    targetValue = '',
+    includeFinancials,
+    actor,
+  } = params;
+
+  if (actor.role !== 'admin' && actor.role !== 'department_manager') {
+    throw new Error('Hanya Admin atau Manajer Departemen yang dapat menghapus data Stock Opname.');
+  }
+
+  const matchesCategory = (cat?: string) => category === 'ALL' || cat === category;
+  const matchesDate = (dateStr?: string) => {
+    const val = dateStr || '';
+    if (mode === 'all') return true;
+    if (mode === 'month') return Boolean(targetValue) && val.startsWith(targetValue);
+    return Boolean(targetValue) && val === targetValue;
+  };
+
+  const matchedItems = items.filter((it) => matchesCategory(it.category) && matchesDate(it.opnameDate));
+  const matchedItemIds = new Set(matchedItems.map((it) => it.id));
+
+  const matchedCounts = countEntries.filter(
+    (entry) =>
+      matchedItemIds.has(entry.itemId) ||
+      (matchesCategory(entry.category) && matchesDate(entry.opnameDate)),
+  );
+
+  const targetMonth = mode === 'month' ? targetValue : mode === 'date' ? targetValue.slice(0, 7) : '';
+  const matchedFinancials = includeFinancials
+    ? financials.filter((fin) => {
+        if (!matchesCategory(fin.category)) return false;
+        if (mode === 'all') return true;
+        return Boolean(targetMonth) && fin.periodMonth === targetMonth;
+      })
+    : [];
+
+  const uniqueRefs = new Map<string, ReturnType<typeof doc>>();
+  matchedItems.forEach((it) => uniqueRefs.set(`stockOpnameItems/${it.id}`, doc(db, 'stockOpnameItems', it.id)));
+  matchedCounts.forEach((c) => uniqueRefs.set(`stockOpnameCounts/${c.id}`, doc(db, 'stockOpnameCounts', c.id)));
+  matchedFinancials.forEach((f) =>
+    uniqueRefs.set(`stockOpnameFinancials/${f.id}`, doc(db, 'stockOpnameFinancials', f.id)),
+  );
+
+  const refs = Array.from(uniqueRefs.values());
+  if (refs.length === 0) {
+    return { deletedItems: 0, deletedCounts: 0, deletedFinancials: 0 };
+  }
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < refs.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      refs.slice(i, i + chunkSize).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+
+    const scopeLabel = category === 'ALL' ? 'Semua Kategori' : category;
+    const periodLabel =
+      mode === 'all' ? 'Semua Tanggal' : mode === 'month' ? `Bulan ${targetValue}` : `Tanggal ${targetValue}`;
+
+    await logAudit({
+      action: 'STOCK_OPNAME_BULK_DELETE',
+      module: 'Stock Opname',
+      entityId: `${category}_${mode}_${targetValue || 'all'}`,
+      summary: `[${scopeLabel} · ${periodLabel}] Menghapus ${matchedItems.length} item, ${matchedCounts.length} entri lokasi, dan ${matchedFinancials.length} laporan keuangan.`,
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      actorRole: actor.role,
+    });
+
+    return {
+      deletedItems: matchedItems.length,
+      deletedCounts: matchedCounts.length,
+      deletedFinancials: matchedFinancials.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'stockOpname_bulk_delete');
   }
 }
 
