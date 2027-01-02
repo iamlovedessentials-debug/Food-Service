@@ -1,6 +1,6 @@
 import { formatDateID, formatIDR, formatPct } from './format';
 
-export type ShareCardMode = 'combined' | 'mtd' | 'daily';
+export type ShareCardMode = 'combined' | 'mtd' | 'daily' | 'trend';
 
 export interface ShareBucket {
   label: string;
@@ -18,6 +18,27 @@ export interface ShareBucket {
   sharePct?: number;
 }
 
+export interface ShareTrendPoint {
+  dateISO: string;
+  dateLabel: string;
+  actual: number | null;
+  budget: number | null;
+  bakeryActual: number | null;
+  hotFoodActual: number | null;
+  direction: 'up' | 'down' | 'flat' | 'start' | 'none';
+}
+
+export interface ShareTrendSummary {
+  daysWithData: number;
+  upCount: number;
+  downCount: number;
+  avgDaily: number;
+  highestLabel?: string;
+  highestValue?: number;
+  lowestLabel?: string;
+  lowestValue?: number;
+}
+
 export interface SalesSharePayload {
   mode: ShareCardMode;
   scopeLabel: string;
@@ -32,6 +53,9 @@ export interface SalesSharePayload {
   dailyFoodService: ShareBucket;
   selectedMtd: ShareBucket;
   selectedDaily: ShareBucket;
+  dailyTrend?: ShareTrendPoint[];
+  trendSummary?: ShareTrendSummary;
+  trendScopeLabel?: string;
 }
 
 function roundRect(
@@ -277,9 +301,280 @@ function drawDeptRowCard(
   ctx.textAlign = 'left';
 }
 
+function drawDailyTrendLineChart(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  title: string,
+  subtitle: string,
+  points: ShareTrendPoint[],
+  selectedDate: string,
+  variant: 'total' | 'dept' = 'total',
+) {
+  ctx.fillStyle = '#111827';
+  roundRect(ctx, x, y, w, h, 18);
+  ctx.fill();
+  ctx.strokeStyle = '#1F2D45';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, y, w, h, 18);
+  ctx.stroke();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '700 22px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(title, x + 28, y + 38);
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '400 15px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.fillText(subtitle, x + 28, y + 62);
+
+  // Legend top-right
+  const legendItems =
+    variant === 'dept'
+      ? [
+          { name: 'Bakery', color: '#D4AF37', isDot: false },
+          { name: 'Hot Food', color: '#3B82F6', isDot: false },
+        ]
+      : [
+          { name: 'Budget', color: '#64748B', isDot: false },
+          { name: 'Actual', color: '#E5C158', isDot: false },
+          { name: '▲ Naik', color: '#10B981', isDot: true },
+          { name: '▼ Turun', color: '#F43F5E', isDot: true },
+        ];
+  let lx = x + w - 28;
+  ctx.font = '600 14px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'right';
+  [...legendItems].reverse().forEach((item) => {
+    const labelW = ctx.measureText(item.name).width;
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(item.name, lx, y + 38);
+    ctx.fillStyle = item.color;
+    if (item.isDot) {
+      ctx.beginPath();
+      ctx.arc(lx - labelW - 12, y + 33, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      roundRect(ctx, lx - labelW - 22, y + 31, 16, 4, 2);
+      ctx.fill();
+    }
+    lx -= labelW + 36;
+  });
+
+  const allValues =
+    variant === 'dept'
+      ? points.flatMap((p) => [p.bakeryActual ?? 0, p.hotFoodActual ?? 0])
+      : points.flatMap((p) => [p.actual ?? 0, p.budget ?? 0]);
+  const hasAnyValue = allValues.some((v) => v > 0);
+
+  if (!points.length || !hasAnyValue) {
+    ctx.fillStyle = '#64748B';
+    ctx.font = '500 18px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Belum ada data penjualan harian pada bulan ini', x + w / 2, y + h / 2 + 12);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  const chartLeft = x + 84;
+  const chartRight = x + w - 28;
+  const chartTop = y + 96;
+  const chartBottom = y + h - 62;
+  const chartW = chartRight - chartLeft;
+  const chartH = chartBottom - chartTop;
+
+  const maxRaw = Math.max(1, ...allValues);
+  const maxVal = maxRaw * 1.12;
+
+  const xAt = (idx: number) =>
+    points.length <= 1 ? chartLeft + chartW / 2 : chartLeft + (idx / (points.length - 1)) * chartW;
+  const yAt = (val: number) => chartBottom - (Math.max(0, val) / maxVal) * chartH;
+
+  // Horizontal gridlines & Y-axis labels
+  ctx.strokeStyle = '#1E293B';
+  ctx.lineWidth = 1;
+  ctx.font = '500 12px "JetBrains Mono", ui-monospace, monospace';
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'right';
+  const steps = 4;
+  for (let i = 0; i <= steps; i++) {
+    const val = (maxVal * (steps - i)) / steps;
+    const gy = chartTop + (chartH * i) / steps;
+    ctx.beginPath();
+    ctx.moveTo(chartLeft, gy);
+    ctx.lineTo(chartRight, gy);
+    ctx.stroke();
+    ctx.fillText(formatIDR(val, true).replace('Rp ', ''), chartLeft - 10, gy + 4);
+  }
+
+  // Reference vertical line for selectedDate
+  const selIdx = points.findIndex((p) => p.dateISO === selectedDate);
+  if (selIdx >= 0) {
+    const sx = xAt(selIdx);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(sx, chartTop);
+    ctx.lineTo(sx, chartBottom);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // X-axis date labels (every date rotated cleanly so all dates fit without overlapping)
+  points.forEach((p, idx) => {
+    const px = xAt(idx);
+    ctx.save();
+    ctx.translate(px, chartBottom + 10);
+    ctx.rotate((-42 * Math.PI) / 180);
+    ctx.fillStyle = p.dateISO === selectedDate ? '#E5C158' : '#94A3B8';
+    ctx.font = `${p.dateISO === selectedDate ? '700' : '500'} 11px "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(p.dateLabel, 0, 4);
+    ctx.restore();
+  });
+
+  const strokeSeries = (
+    vals: Array<number | null>,
+    color: string,
+    lineWidth: number,
+    dash?: number[],
+  ) => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (dash) ctx.setLineDash(dash);
+    let started = false;
+    ctx.beginPath();
+    vals.forEach((v, idx) => {
+      if (v === null) {
+        started = false;
+        return;
+      }
+      const px = xAt(idx);
+      const py = yAt(v);
+      if (!started) {
+        ctx.moveTo(px, py);
+        started = true;
+      } else {
+        ctx.lineTo(px, py);
+      }
+    });
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  if (variant === 'dept') {
+    strokeSeries(
+      points.map((p) => p.bakeryActual),
+      '#D4AF37',
+      2.6,
+    );
+    strokeSeries(
+      points.map((p) => p.hotFoodActual),
+      '#3B82F6',
+      2.6,
+    );
+    points.forEach((p, idx) => {
+      const px = xAt(idx);
+      if (p.bakeryActual !== null) {
+        ctx.fillStyle = '#D4AF37';
+        ctx.beginPath();
+        ctx.arc(px, yAt(p.bakeryActual), 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      if (p.hotFoodActual !== null) {
+        ctx.fillStyle = '#3B82F6';
+        ctx.beginPath();
+        ctx.arc(px, yAt(p.hotFoodActual), 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    });
+  } else {
+    // Budget dashed line connected across whole month
+    strokeSeries(
+      points.map((p) => p.budget),
+      '#64748B',
+      2,
+      [6, 5],
+    );
+    // Actual solid gold line (breaks cleanly on unentered days)
+    strokeSeries(
+      points.map((p) => p.actual),
+      '#E5C158',
+      3,
+    );
+
+    // Find peak, low, and last actual points for clean non-cluttered value callouts
+    let highIdx = -1;
+    let lowIdx = -1;
+    let lastIdx = -1;
+    points.forEach((p, idx) => {
+      if (p.actual === null) return;
+      lastIdx = idx;
+      if (highIdx === -1 || p.actual > (points[highIdx].actual ?? 0)) highIdx = idx;
+      if (lowIdx === -1 || p.actual < (points[lowIdx].actual ?? Infinity)) lowIdx = idx;
+    });
+
+    // Up / Down colored markers
+    points.forEach((p, idx) => {
+      if (p.actual === null) return;
+      const px = xAt(idx);
+      const py = yAt(p.actual);
+      const fill =
+        p.direction === 'up'
+          ? '#10B981'
+          : p.direction === 'down'
+            ? '#F43F5E'
+            : '#E5C158';
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    });
+
+    const calloutIndices = Array.from(new Set([highIdx, lowIdx, lastIdx].filter((i) => i >= 0)));
+    ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+    calloutIndices.forEach((idx) => {
+      const p = points[idx];
+      if (p.actual === null) return;
+      const px = xAt(idx);
+      const py = yAt(p.actual);
+      const label = formatIDR(p.actual, true).replace('Rp ', '');
+      const color = idx === highIdx ? '#34D399' : idx === lowIdx ? '#FB7185' : '#FDE68A';
+      ctx.textAlign = idx === 0 ? 'left' : idx === points.length - 1 ? 'right' : 'center';
+      const offsetY = idx === lowIdx && idx !== highIdx ? 18 : -11;
+      ctx.fillStyle = color;
+      ctx.fillText(label, px, Math.max(chartTop + 10, Math.min(chartBottom - 4, py + offsetY)));
+    });
+  }
+
+  ctx.textAlign = 'left';
+}
+
 export function renderSalesShareCardDataUrl(payload: SalesSharePayload): string {
   const W = 1080;
-  const H = payload.mode === 'combined' ? 1420 : 1220;
+  const hasTrend = Boolean(payload.dailyTrend && payload.dailyTrend.length > 0);
+  const H =
+    payload.mode === 'combined'
+      ? hasTrend
+        ? 1835
+        : 1420
+      : payload.mode === 'trend'
+        ? 1220
+        : 1220;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -307,7 +602,9 @@ export function renderSalesShareCardDataUrl(payload: SalesSharePayload): string 
       ? 'LAPORAN PENJUALAN MTD'
       : payload.mode === 'daily'
         ? 'PENCAPAIAN PENJUALAN HARIAN'
-        : 'RINGKASAN KPI PENJUALAN FOOD SERVICE';
+        : payload.mode === 'trend'
+          ? 'TREN PENJUALAN HARIAN BULANAN'
+          : 'RINGKASAN KPI PENJUALAN FOOD SERVICE';
 
   ctx.fillStyle = '#E5C158';
   ctx.font = '700 18px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
@@ -540,8 +837,88 @@ export function renderSalesShareCardDataUrl(payload: SalesSharePayload): string 
       );
     });
     ctx.textAlign = 'left';
+  } else if (payload.mode === 'trend') {
+    // Dedicated Monthly Daily Trend Card
+    const summary = payload.trendSummary;
+    const stripY = 178;
+    const tileW = (W - 96 - 36) / 4;
+    const tiles = [
+      {
+        label: 'Hari Terisi',
+        value: `${summary?.daysWithData ?? 0} hari`,
+        sub: payload.monthLabel,
+        color: '#E2E8F0',
+      },
+      {
+        label: 'Naik / Turun',
+        value: `▲${summary?.upCount ?? 0}  ▼${summary?.downCount ?? 0}`,
+        sub: 'vs hari sebelumnya',
+        color: '#34D399',
+      },
+      {
+        label: 'Penjualan Tertinggi',
+        value: summary?.highestValue ? formatIDR(summary.highestValue, true) : '-',
+        sub: summary?.highestLabel ? `Tgl ${summary.highestLabel}` : 'Belum ada data',
+        color: '#34D399',
+      },
+      {
+        label: 'Penjualan Terendah',
+        value: summary?.lowestValue ? formatIDR(summary.lowestValue, true) : '-',
+        sub: summary?.lowestLabel ? `Tgl ${summary.lowestLabel}` : 'Belum ada data',
+        color: '#FB7185',
+      },
+    ];
+    tiles.forEach((tile, idx) => {
+      const tx = 48 + idx * (tileW + 12);
+      ctx.fillStyle = '#111827';
+      roundRect(ctx, tx, stripY, tileW, 114, 14);
+      ctx.fill();
+      ctx.strokeStyle = '#1F2D45';
+      ctx.lineWidth = 2;
+      roundRect(ctx, tx, stripY, tileW, 114, 14);
+      ctx.stroke();
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '500 14px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(tile.label, tx + 18, stripY + 32);
+
+      ctx.fillStyle = tile.color;
+      ctx.font = '700 24px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText(tile.value, tx + 18, stripY + 68);
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '500 13px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+      ctx.fillText(tile.sub, tx + 18, stripY + 94);
+    });
+
+    drawDailyTrendLineChart(
+      ctx,
+      48,
+      318,
+      W - 96,
+      400,
+      `Tren Penjualan Harian — ${payload.monthLabel}`,
+      `${payload.trendScopeLabel || 'Food Service'} · Hijau naik, merah turun dibanding hari sebelumnya`,
+      payload.dailyTrend || [],
+      payload.selectedDate,
+      'total',
+    );
+
+    drawDailyTrendLineChart(
+      ctx,
+      48,
+      744,
+      W - 96,
+      380,
+      `Perbandingan Harian Bakery vs Hot Food — ${payload.monthLabel}`,
+      'Penjualan aktual per tanggal masing-masing departemen (Rp)',
+      payload.dailyTrend || [],
+      payload.selectedDate,
+      'dept',
+    );
   } else {
-    // Combined Executive Summary (both charts + summary cards)
+    // Combined Executive Summary (MTD cards + MTD bar + Daily bar + Monthly Trend Line Chart)
     drawDeptRowCard(ctx, 48, 178, cardW, 300, 'Bakery (MTD)', '#E5C158', payload.mtdBakery, true);
     drawDeptRowCard(
       ctx,
@@ -637,6 +1014,21 @@ export function renderSalesShareCardDataUrl(payload: SalesSharePayload): string 
         },
       ],
     );
+
+    if (hasTrend) {
+      drawDailyTrendLineChart(
+        ctx,
+        48,
+        1306,
+        W - 96,
+        420,
+        `Tren Penjualan Harian — ${payload.monthLabel}`,
+        `${payload.trendScopeLabel || 'Food Service'} · Hijau naik, merah turun dibanding hari sebelumnya`,
+        payload.dailyTrend || [],
+        payload.selectedDate,
+        'total',
+      );
+    }
   }
 
   // Footer
@@ -699,6 +1091,21 @@ export function buildWhatsAppSummaryText(payload: SalesSharePayload): string {
       line('Hot Food (MTD)', payload.mtdHotFood),
       '',
       line('Food Service Total (MTD)', payload.mtdFoodService),
+    );
+  }
+  if ((payload.mode === 'trend' || payload.mode === 'combined') && payload.trendSummary && payload.trendSummary.daysWithData > 0) {
+    const s = payload.trendSummary;
+    sections.push(
+      '',
+      `— *TREN HARIAN (${payload.monthLabel})* —`,
+      `Hari terisi: ${s.daysWithData} | Naik: ${s.upCount} hari | Turun: ${s.downCount} hari`,
+      `Rata-rata/hari: ${formatIDR(s.avgDaily)}`,
+      ...(s.highestValue && s.highestLabel
+        ? [`Tertinggi: ${formatIDR(s.highestValue)} (${s.highestLabel})`]
+        : []),
+      ...(s.lowestValue && s.lowestLabel
+        ? [`Terendah: ${formatIDR(s.lowestValue)} (${s.lowestLabel})`]
+        : []),
     );
   }
   return sections.join('\n');

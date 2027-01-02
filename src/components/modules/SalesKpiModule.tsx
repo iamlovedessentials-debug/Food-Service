@@ -546,8 +546,38 @@ export function SalesKpiModule({ user, salesRecords, onRefresh, notify }: SalesK
       dailyFoodService: dailyStats.foodService,
       selectedMtd,
       selectedDaily,
+      trendScopeLabel: sectionFilter === 'ALL' ? COMBINED_SALES_LABEL : sectionFilter,
+      dailyTrend: monthlyDailyTrend.map((d) => ({
+        dateISO: d.dateISO,
+        dateLabel: d.dateLabel,
+        actual: d.actual,
+        budget: d.budget,
+        bakeryActual: d.bakeryActual,
+        hotFoodActual: d.hotFoodActual,
+        direction: d.direction,
+      })),
+      trendSummary: {
+        daysWithData: monthlyTrendSummary.daysWithData,
+        upCount: monthlyTrendSummary.upCount,
+        downCount: monthlyTrendSummary.downCount,
+        avgDaily: monthlyTrendSummary.avgDaily,
+        highestLabel: monthlyTrendSummary.highest?.dateLabel,
+        highestValue: monthlyTrendSummary.highest?.actual ?? undefined,
+        lowestLabel: monthlyTrendSummary.lowest?.dateLabel,
+        lowestValue: monthlyTrendSummary.lowest?.actual ?? undefined,
+      },
     };
-  }, [shareMode, sectionFilter, selectedDate, currentMonthLabel, mtdRangeLabel, mtdStats, dailyStats]);
+  }, [
+    shareMode,
+    sectionFilter,
+    selectedDate,
+    currentMonthLabel,
+    mtdRangeLabel,
+    mtdStats,
+    dailyStats,
+    monthlyDailyTrend,
+    monthlyTrendSummary,
+  ]);
 
   const sharePreviewUrl = useMemo(() => {
     if (!shareOpen) return '';
@@ -1405,28 +1435,38 @@ export function SalesKpiModule({ user, salesRecords, onRefresh, notify }: SalesK
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0F172A] border border-[#1F2D45] self-start shrink-0">
+          <div className="flex items-center gap-2 self-start shrink-0">
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0F172A] border border-[#1F2D45]">
+              <button
+                type="button"
+                onClick={() => setTrendViewMode('total')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  trendViewMode === 'total'
+                    ? 'bg-[#1E293B] text-[#E5C158]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Total &amp; Budget
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrendViewMode('dept')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  trendViewMode === 'dept'
+                    ? 'bg-[#1E293B] text-[#E5C158]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Bakery vs Hot Food
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => setTrendViewMode('total')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                trendViewMode === 'total'
-                  ? 'bg-[#1E293B] text-[#E5C158]'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
+              onClick={() => openShareModal('trend')}
+              className="p-2 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-[#1E293B] border border-[#1F2D45] cursor-pointer"
+              title="Bagikan grafik tren harian ke WhatsApp"
             >
-              Total &amp; Budget
-            </button>
-            <button
-              type="button"
-              onClick={() => setTrendViewMode('dept')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                trendViewMode === 'dept'
-                  ? 'bg-[#1E293B] text-[#E5C158]'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Bakery vs Hot Food
+              <Share2 className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -2273,12 +2313,13 @@ export function SalesKpiModule({ user, salesRecords, onRefresh, notify }: SalesK
         maxWidth="max-w-3xl"
       >
         <div className="space-y-4">
-          <div className="inline-flex items-center p-1 rounded-lg bg-[#0B1120] border border-[#1F2D45]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B1120] border border-[#1F2D45]">
             {(
               [
                 { id: 'combined', label: 'Ringkasan Lengkap' },
                 { id: 'mtd', label: 'MTD Sales' },
                 { id: 'daily', label: 'Daily Achievement' },
+                { id: 'trend', label: 'Tren Harian' },
               ] as Array<{ id: ShareCardMode; label: string }>
             ).map((opt) => (
               <button
