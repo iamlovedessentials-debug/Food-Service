@@ -416,12 +416,46 @@ export async function loadAppData(user: UserAccount) {
     safeList<OrgPosition>('orgPositions', async () =>
       mapDocs<OrgPosition>(await getDocs(query(collection(db, 'orgPositions'), limit(100)))),
     ),
-    safeList<SalesRecord>('salesRecords', async () =>
-      mapDocs<SalesRecord>(await getDocs(query(collection(db, 'salesRecords'), limit(500)))),
-    ),
-    safeList<WorkSchedule>('workSchedules', async () =>
-      mapDocs<WorkSchedule>(await getDocs(query(collection(db, 'workSchedules'), limit(500)))),
-    ),
+    safeList<SalesRecord>('salesRecords', async () => {
+      const snap = await getDocs(query(collection(db, 'salesRecords'), limit(1500)));
+      return snap.docs.map((d) => {
+        const raw = (d.data() || {}) as Record<string, unknown>;
+        return {
+          id: d.id,
+          date: toSafeString(raw.date),
+          departmentSection: (raw.departmentSection === 'Hot Food' ? 'Hot Food' : 'Bakery') as SalesSection,
+          dailyBudget: typeof raw.dailyBudget === 'number' && Number.isFinite(raw.dailyBudget) ? raw.dailyBudget : 0,
+          salesThisYear: typeof raw.salesThisYear === 'number' && Number.isFinite(raw.salesThisYear) ? raw.salesThisYear : 0,
+          salesLastYear: typeof raw.salesLastYear === 'number' && Number.isFinite(raw.salesLastYear) ? raw.salesLastYear : 0,
+          salesLastMonth: typeof raw.salesLastMonth === 'number' && Number.isFinite(raw.salesLastMonth) ? raw.salesLastMonth : undefined,
+          notes: toSafeString(raw.notes),
+          createdByUid: toSafeString(raw.createdByUid),
+          createdByName: toSafeString(raw.createdByName, 'Pengguna'),
+          isDemo: raw.isDemo === true,
+          ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
+          ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+        };
+      });
+    }),
+    safeList<WorkSchedule>('workSchedules', async () => {
+      const snap = await getDocs(query(collection(db, 'workSchedules'), limit(2000)));
+      return snap.docs.map((d) => {
+        const raw = (d.data() || {}) as Record<string, unknown>;
+        return {
+          id: d.id,
+          employeeId: toSafeString(raw.employeeId),
+          employeeName: toSafeString(raw.employeeName, 'Tanpa Nama'),
+          linkedUserId: toSafeString(raw.linkedUserId),
+          departmentSection: toSafeSection(raw.departmentSection),
+          date: toSafeString(raw.date),
+          shift: (toSafeString(raw.shift) || 'Morning Shift') as WorkSchedule['shift'],
+          shiftTask: (toSafeString(raw.shiftTask) || '') as WorkSchedule['shiftTask'],
+          notes: toSafeString(raw.notes),
+          createdByUid: toSafeString(raw.createdByUid),
+          isDemo: raw.isDemo === true,
+        };
+      });
+    }),
     safeList<LeaveRequest>('leaveRequests', async () =>
       mapDocs<LeaveRequest>(await getDocs(query(collection(db, 'leaveRequests'), limit(200)))),
     ),
@@ -777,6 +811,28 @@ export async function batchUpsertSchedules(
     return written;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'batch_workSchedules');
+  }
+}
+
+export async function batchUpsertSalesRecords(
+  records: Array<{ id: string; data: Omit<SalesRecord, 'id'> }>,
+): Promise<number> {
+  if (records.length === 0) return 0;
+  try {
+    const chunkSize = 350;
+    let written = 0;
+    for (let i = 0; i < records.length; i += chunkSize) {
+      const chunk = records.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      chunk.forEach(({ id, data }) => {
+        batch.set(doc(db, 'salesRecords', id), stripUndefined(data as Record<string, unknown>));
+        written++;
+      });
+      await batch.commit();
+    }
+    return written;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'batch_salesRecords');
   }
 }
 

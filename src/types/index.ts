@@ -13,8 +13,26 @@ export type ShiftCategory =
   | 'Morning Shift'
   | 'Middle Shift'
   | 'Afternoon Shift'
+  | '1 RTE'
+  | '2 RTE'
+  | '1 BAKE'
+  | 'MIDDLE BAKE'
+  | '2 BAKE'
+  | 'OP (OPENING)'
+  | 'DUTY 1'
+  | 'DUTY 2'
+  | 'CL'
+  | 'M CNS'
+  | 'MCU'
   | 'Day Off'
   | 'Annual Leave';
+
+export type ShiftTask =
+  | 'OP (Opening)'
+  | 'Duty 1'
+  | 'Duty 2'
+  | 'CL (Closing)'
+  | 'M CNS';
 
 export type LeaveType =
   | 'Cuti Tahunan'
@@ -141,6 +159,17 @@ export const SHIFT_OPTIONS: ShiftCategory[] = [
   'Morning Shift',
   'Middle Shift',
   'Afternoon Shift',
+  '1 RTE',
+  '2 RTE',
+  '1 BAKE',
+  'MIDDLE BAKE',
+  '2 BAKE',
+  'OP (OPENING)',
+  'DUTY 1',
+  'DUTY 2',
+  'CL',
+  'M CNS',
+  'MCU',
   'Day Off',
   'Annual Leave',
 ];
@@ -149,6 +178,17 @@ export const SHIFT_LABELS_ID: Record<ShiftCategory, string> = {
   'Morning Shift': 'Shift Pagi (04:00 - 14:00)',
   'Middle Shift': 'Shift Middle (09:00 - 19:00)',
   'Afternoon Shift': 'Shift Siang (13:00 - 23:00)',
+  '1 RTE': '1 RTE (04:00 - 14:00)',
+  '2 RTE': '2 RTE (13:00 - 23:00)',
+  '1 BAKE': '1 BAKE (04:00 - 14:00)',
+  'MIDDLE BAKE': 'Middle Bake (09:00 - 19:00)',
+  '2 BAKE': '2 BAKE (13:00 - 23:00)',
+  'OP (OPENING)': 'OP (OPENING)',
+  'DUTY 1': 'DUTY 1',
+  'DUTY 2': 'DUTY 2',
+  CL: 'CL (Closing)',
+  'M CNS': 'M CNS',
+  MCU: 'MCU',
   'Day Off': 'Off',
   'Annual Leave': 'Cuti',
 };
@@ -157,6 +197,17 @@ export const SHIFT_SHORT_ID: Record<ShiftCategory, string> = {
   'Morning Shift': 'P',
   'Middle Shift': 'M',
   'Afternoon Shift': 'S',
+  '1 RTE': '1 RTE',
+  '2 RTE': '2 RTE',
+  '1 BAKE': '1 BAKE',
+  'MIDDLE BAKE': 'M BAKE',
+  '2 BAKE': '2 BAKE',
+  'OP (OPENING)': 'OP',
+  'DUTY 1': 'DUTY 1',
+  'DUTY 2': 'DUTY 2',
+  CL: 'CL',
+  'M CNS': 'M CNS',
+  MCU: 'MCU',
   'Day Off': 'O',
   'Annual Leave': 'AL',
 };
@@ -165,6 +216,17 @@ export const SHIFT_DISPLAY_ID: Record<ShiftCategory, string> = {
   'Morning Shift': 'Shift Pagi (P)',
   'Middle Shift': 'Shift Middle (M)',
   'Afternoon Shift': 'Shift Siang (S)',
+  '1 RTE': '1 RTE',
+  '2 RTE': '2 RTE',
+  '1 BAKE': '1 BAKE',
+  'MIDDLE BAKE': 'Middle Bake (M BAKE)',
+  '2 BAKE': '2 BAKE',
+  'OP (OPENING)': 'OP (OPENING)',
+  'DUTY 1': 'DUTY 1',
+  'DUTY 2': 'DUTY 2',
+  CL: 'CL (Closing)',
+  'M CNS': 'M CNS',
+  MCU: 'MCU',
   'Day Off': 'Off (O)',
   'Annual Leave': 'Cuti (AL)',
 };
@@ -173,8 +235,43 @@ export const SHIFT_STYLES: Record<ShiftCategory, string> = {
   'Morning Shift': 'bg-sky-500/15 text-sky-300 border border-sky-500/30',
   'Middle Shift': 'bg-[#D4AF37]/15 text-[#E5C158] border border-[#D4AF37]/30',
   'Afternoon Shift': 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30',
+  '1 RTE': 'bg-amber-500/15 text-amber-300 border border-amber-500/35',
+  '2 RTE': 'bg-orange-500/15 text-orange-300 border border-orange-500/35',
+  '1 BAKE': 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/35',
+  'MIDDLE BAKE': 'bg-violet-500/15 text-violet-300 border border-violet-500/35',
+  '2 BAKE': 'bg-purple-500/15 text-purple-300 border border-purple-500/35',
+  'OP (OPENING)': 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35',
+  'DUTY 1': 'bg-teal-500/15 text-teal-300 border border-teal-500/35',
+  'DUTY 2': 'bg-blue-500/15 text-blue-300 border border-blue-500/35',
+  CL: 'bg-rose-500/15 text-rose-300 border border-rose-500/35',
+  'M CNS': 'bg-yellow-500/15 text-yellow-200 border border-yellow-500/35',
+  MCU: 'bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/35',
   'Day Off': 'bg-slate-700/40 text-slate-400 border border-slate-600/40',
-  'Annual Leave': 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30',
+  'Annual Leave': 'bg-lime-500/15 text-lime-300 border border-lime-500/30',
+};
+
+export const SHIFT_TASK_OPTIONS: ShiftTask[] = [
+  'OP (Opening)',
+  'Duty 1',
+  'Duty 2',
+  'CL (Closing)',
+  'M CNS',
+];
+
+export const SHIFT_TASK_SHORT: Record<ShiftTask, string> = {
+  'OP (Opening)': 'OP',
+  'Duty 1': 'D1',
+  'Duty 2': 'D2',
+  'CL (Closing)': 'CL',
+  'M CNS': 'M CNS',
+};
+
+export const SHIFT_TASK_STYLES: Record<ShiftTask, string> = {
+  'OP (Opening)': 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35',
+  'Duty 1': 'bg-sky-500/15 text-sky-300 border border-sky-500/35',
+  'Duty 2': 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35',
+  'CL (Closing)': 'bg-rose-500/15 text-rose-300 border border-rose-500/35',
+  'M CNS': 'bg-[#D4AF37]/15 text-[#E5C158] border border-[#D4AF37]/35',
 };
 
 export const ROLE_LABELS_ID: Record<UserRole, string> = {
@@ -284,6 +381,7 @@ export interface SalesRecord {
   dailyBudget: number;
   salesThisYear: number;
   salesLastYear: number;
+  salesLastMonth?: number;
   notes?: string;
   createdByUid: string;
   createdByName: string;
@@ -300,6 +398,7 @@ export interface WorkSchedule {
   departmentSection: DepartmentSection;
   date: string; // YYYY-MM-DD
   shift: ShiftCategory;
+  shiftTask?: ShiftTask | '';
   notes?: string;
   createdByUid: string;
   isDemo: boolean;

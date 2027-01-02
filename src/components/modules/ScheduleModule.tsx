@@ -19,8 +19,12 @@ import {
   SHIFT_OPTIONS,
   SHIFT_SHORT_ID,
   SHIFT_STYLES,
+  SHIFT_TASK_OPTIONS,
+  SHIFT_TASK_SHORT,
+  SHIFT_TASK_STYLES,
   type Employee,
   type ShiftCategory,
+  type ShiftTask,
   type UserAccount,
   type WorkSchedule,
 } from '../../types';
@@ -91,6 +95,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
     employeeId: '',
     date: todayISO(),
     shift: 'Morning Shift' as ShiftCategory,
+    shiftTask: '' as ShiftTask | '',
     notes: '',
   });
 
@@ -118,10 +123,22 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
     });
   }, [anchorDate, viewMode]);
 
+  const assignableEmployees = useMemo(() => {
+    const base =
+      user.role === 'supervisor'
+        ? employees.filter((e) => e.departmentSection === user.departmentSection)
+        : employees;
+    return [...base].sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+  }, [employees, user.role, user.departmentSection]);
+
   const shiftRange = (dir: -1 | 1) => {
     const d = new Date(`${anchorDate}T00:00:00`);
-    if (viewMode === 'week') d.setDate(d.getDate() + dir * 7);
-    else d.setMonth(d.getMonth() + dir);
+    if (viewMode === 'week') {
+      d.setDate(d.getDate() + dir * 7);
+    } else {
+      d.setDate(1);
+      d.setMonth(d.getMonth() + dir);
+    }
     setAnchorDate(
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
         d.getDate(),
@@ -136,17 +153,17 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       .forEach((e) =>
         map.set(e.id, {
           id: e.id,
-          name: e.fullName,
-          section: e.departmentSection,
+          name: e.fullName || 'Tanpa Nama',
+          section: e.departmentSection || 'Bread and Donut',
           position: e.jobPosition || '',
         }),
       );
     schedules.forEach((s) => {
-      if (!map.has(s.employeeId)) {
+      if (s.employeeId && !map.has(s.employeeId)) {
         map.set(s.employeeId, {
           id: s.employeeId,
-          name: s.employeeName,
-          section: s.departmentSection,
+          name: s.employeeName || 'Tanpa Nama',
+          section: s.departmentSection || 'Bread and Donut',
           position: '',
         });
       }
@@ -158,14 +175,14 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
         const secA = SECTION_ORDER[a.section] ?? 99;
         const secB = SECTION_ORDER[b.section] ?? 99;
         if (secA !== secB) return secA - secB;
-        const cmpSec = a.section.localeCompare(b.section, 'id');
+        const cmpSec = (a.section || '').localeCompare(b.section || '', 'id');
         if (cmpSec !== 0) return cmpSec;
         const rankA = getPositionRank(a.position);
         const rankB = getPositionRank(b.position);
         if (rankA !== rankB) return rankA - rankB;
-        const cmpPos = a.position.localeCompare(b.position, 'id');
+        const cmpPos = (a.position || '').localeCompare(b.position || '', 'id');
         if (cmpPos !== 0) return cmpPos;
-        return a.name.localeCompare(b.name, 'id');
+        return (a.name || '').localeCompare(b.name || '', 'id');
       });
   }, [employees, schedules, sectionFilter, employeeFilter]);
 
@@ -185,13 +202,47 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
     return m;
   }, [schedules]);
 
-  const openAssign = (empId?: string, dateStr?: string) => {
+  const taskScheduleMap = useMemo(() => {
+    const m = new Map<string, WorkSchedule[]>();
+    schedules.forEach((s) => {
+      if (!s.shiftTask) return;
+      if (sectionFilter !== 'ALL' && s.departmentSection !== sectionFilter) return;
+      if (employeeFilter !== 'ALL' && s.employeeId !== employeeFilter) return;
+      const key = `${s.shiftTask}_${s.date}`;
+      const existing = m.get(key);
+      if (existing) existing.push(s);
+      else m.set(key, [s]);
+    });
+    m.forEach((list) =>
+      list.sort((a, b) => (a.employeeName || '').localeCompare(b.employeeName || '', 'id')),
+    );
+    return m;
+  }, [schedules, sectionFilter, employeeFilter]);
+
+  const toSafeDocSegment = (raw: string, maxLen: number) =>
+    (raw || 'item').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen) || 'item';
+
+  const toSafeShiftTask = (val?: string | null): ShiftTask | '' =>
+    val && (SHIFT_TASK_OPTIONS as readonly string[]).includes(val) ? (val as ShiftTask) : '';
+
+  const formatScheduleSaveError = (err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : '';
+    if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+      return `${fallback} Akses ditolak oleh aturan keamanan Firestore.`;
+    }
+    return fallback;
+  };
+
+  const openAssign = (empId?: string, dateStr?: string, presetTask?: ShiftTask | '') => {
     const existing = empId && dateStr ? scheduleMap.get(`${empId}_${dateStr}`) : undefined;
+    const validExistingShift =
+      existing && SHIFT_OPTIONS.includes(existing.shift) ? existing.shift : 'Morning Shift';
     setEditing(existing || null);
     setForm({
-      employeeId: empId || employees[0]?.id || '',
+      employeeId: empId || assignableEmployees[0]?.id || '',
       date: dateStr || todayISO(),
-      shift: existing?.shift || 'Morning Shift',
+      shift: validExistingShift,
+      shiftTask: toSafeShiftTask(existing?.shiftTask) || presetTask || '',
       notes: existing?.notes || '',
     });
     setModalOpen(true);
@@ -204,43 +255,53 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       notify('error', 'Pilih karyawan terlebih dahulu.');
       return;
     }
-
-    // Conflict prevention: check if another schedule already exists for same employee & date
-    const conflict = schedules.find(
-      (s) => s.employeeId === form.employeeId && s.date === form.date && s.id !== editing?.id,
-    );
-    if (conflict) {
-      notify(
-        'error',
-        `Konflik jadwal: ${emp.fullName} sudah memiliki jadwal "${SHIFT_DISPLAY_ID[conflict.shift] || conflict.shift}" pada tanggal tersebut. Silakan ubah jadwal yang ada.`,
-      );
+    if (user.role === 'supervisor' && emp.departmentSection !== user.departmentSection) {
+      notify('error', `Supervisor hanya dapat mengatur jadwal seksi ${user.departmentSection}.`);
       return;
     }
 
+    // If creating from the Task Shift grid for an employee who already has a shift on this date,
+    // update that existing record smoothly instead of blocking with a duplicate error.
+    const existingSameDay = schedules.find(
+      (s) => s.employeeId === form.employeeId && s.date === form.date,
+    );
+    const target = editing || existingSameDay || null;
+    const validCreatedByUid =
+      target?.createdByUid && /^[a-zA-Z0-9_-]{1,128}$/.test(target.createdByUid)
+        ? target.createdByUid
+        : user.uid;
+
     setSaving(true);
     try {
-      const id = editing ? editing.id : `sch_${form.date}_${emp.id.slice(0, 64)}`;
+      const safeDate = toSafeDocSegment(form.date, 20);
+      const safeEmpId = toSafeDocSegment(emp.id, 64);
+      const id =
+        target?.id && /^[a-zA-Z0-9_-]{1,128}$/.test(target.id)
+          ? target.id
+          : `sch_${safeDate}_${safeEmpId}`;
+      const isCreate = !target || id !== target.id;
       await saveDocument(
         'workSchedules',
         id,
         {
-          employeeId: emp.id,
-          employeeName: emp.fullName,
-          linkedUserId: emp.linkedUserId || '',
+          employeeId: emp.id.slice(0, 128),
+          employeeName: (emp.fullName || 'Tanpa Nama').slice(0, 120),
+          linkedUserId: (emp.linkedUserId || '').slice(0, 128),
           departmentSection: emp.departmentSection,
           date: form.date,
           shift: form.shift,
-          notes: form.notes.trim(),
-          createdByUid: editing ? editing.createdByUid : user.uid,
-          isDemo: editing ? editing.isDemo : false,
+          shiftTask: toSafeShiftTask(form.shiftTask),
+          notes: form.notes.trim().slice(0, 300),
+          createdByUid: validCreatedByUid,
+          isDemo: target ? target.isDemo === true : false,
         },
-        !editing,
+        isCreate,
       );
       await logAudit({
-        action: editing ? 'UPDATE_SCHEDULE' : 'CREATE_SCHEDULE',
+        action: target ? 'UPDATE_SCHEDULE' : 'CREATE_SCHEDULE',
         module: 'Jadwal Kerja',
         entityId: id,
-        summary: `Menetapkan ${SHIFT_DISPLAY_ID[form.shift]} untuk ${emp.fullName} pada ${form.date}.`,
+        summary: `Menetapkan ${SHIFT_DISPLAY_ID[form.shift]}${form.shiftTask ? ` · Tugas: ${form.shiftTask}` : ''} untuk ${emp.fullName} pada ${form.date}.`.slice(0, 500),
         actorUid: user.uid,
         actorName: user.displayName,
         actorRole: user.role,
@@ -248,8 +309,8 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       await onRefresh();
       setModalOpen(false);
       notify('success', 'Jadwal kerja berhasil disimpan.');
-    } catch {
-      notify('error', 'Gagal menyimpan jadwal kerja.');
+    } catch (err) {
+      notify('error', formatScheduleSaveError(err, 'Gagal menyimpan jadwal kerja.'));
     } finally {
       setSaving(false);
     }
@@ -263,8 +324,8 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       await onRefresh();
       setDeleting(null);
       notify('success', 'Jadwal berhasil dihapus.');
-    } catch {
-      notify('error', 'Gagal menghapus jadwal.');
+    } catch (err) {
+      notify('error', formatScheduleSaveError(err, 'Gagal menghapus jadwal.'));
     } finally {
       setSaving(false);
     }
@@ -282,6 +343,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
           Seksi: s.departmentSection,
           Kode: SHIFT_SHORT_ID[s.shift] || s.shift,
           Shift: SHIFT_LABELS_ID[s.shift] || s.shift,
+          'Tugas Shift': s.shiftTask || '-',
           Catatan: s.notes || '-',
         })),
     );
@@ -418,18 +480,13 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
           const row = rawMatrix[r] || [];
           const rawCode = idColIdx !== -1 ? String(row[idColIdx] ?? '').trim() : '';
           const rawName = nameColIdx !== -1 ? String(row[nameColIdx] ?? '').trim() : '';
-          const rowLabel = `${rawCode} ${rawName}`.toLowerCase();
+          const rowLabel = `${rawCode} ${rawName}`.trim().toLowerCase();
 
-          // Stop / skip blank rows, summary rows, and section divider rows
+          // Stop at the summary section so auto-COUNTIF rows (including new shifts) are never imported
+          if (rowLabel.includes('ringkasan jumlah')) break;
+          // Skip blank rows, summary rows, and section divider rows
           if (!rawCode && !rawName) continue;
-          if (
-            rowLabel.includes('ringkasan jumlah') ||
-            rowLabel.startsWith('total shift') ||
-            rowLabel.startsWith('total off') ||
-            rowLabel.startsWith('total cuti')
-          ) {
-            continue;
-          }
+          if (rowLabel.startsWith('total ')) continue;
           // Section divider row (merged label across row, no shift cells or matches section name)
           const hasOnlyLabel =
             (rawCode && !rawName && dateCols.every((dc) => String(row[dc.colIdx] ?? '').trim() === '')) ||
@@ -456,7 +513,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
             } else if (user.role === 'supervisor' && emp.departmentSection !== user.departmentSection) {
               error = `Di luar seksi Anda (${user.departmentSection}).`;
             } else if (!normShift) {
-              error = `Shift "${String(rawShift || '-')}" tidak dikenali (gunakan P, M, S, O, AL).`;
+              error = `Shift "${String(rawShift || '-')}" tidak dikenali (gunakan P, M, S, 1 RTE, 2 RTE, 1 BAKE, M BAKE, 2 BAKE, OP, DUTY 1, DUTY 2, CL, M CNS, MCU, O, AL).`;
             } else {
               const dupKey = `${emp.id}_${dc.date}`;
               if (seenInFile.has(dupKey)) {
@@ -481,7 +538,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
         }
 
         if (parsed.length === 0) {
-          notify('error', 'Tidak ada sel shift yang terisi di file Excel. Isi kode P, M, S, O, atau AL pada kolom tanggal.');
+          notify('error', 'Tidak ada sel shift yang terisi di file Excel. Isi kode P, M, S, 1 RTE, 2 RTE, 1 BAKE, M BAKE, 2 BAKE, OP, DUTY 1, DUTY 2, CL, M CNS, MCU, O, atau AL pada kolom tanggal.');
           return;
         }
       } else {
@@ -564,17 +621,24 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
     try {
       const payload = importSummary.willWrite.map((r) => {
         const emp = r.employee!;
-        const id = r.existingId || `sch_${r.date}_${emp.id.slice(0, 12)}`;
+        const existing = scheduleMap.get(`${emp.id}_${r.date}`);
+        const safeDate = toSafeDocSegment(r.date, 20);
+        const safeEmpId = toSafeDocSegment(emp.id, 64);
+        const id =
+          r.existingId && /^[a-zA-Z0-9_-]{1,128}$/.test(r.existingId)
+            ? r.existingId
+            : `sch_${safeDate}_${safeEmpId}`;
         return {
           id,
           data: {
-            employeeId: emp.id,
-            employeeName: emp.fullName,
-            linkedUserId: emp.linkedUserId || '',
+            employeeId: emp.id.slice(0, 128),
+            employeeName: (emp.fullName || 'Tanpa Nama').slice(0, 120),
+            linkedUserId: (emp.linkedUserId || '').slice(0, 128),
             departmentSection: emp.departmentSection,
             date: r.date,
             shift: r.shift!,
-            notes: r.notes,
+            shiftTask: toSafeShiftTask(existing?.shiftTask),
+            notes: (r.notes || '').slice(0, 300),
             createdByUid: user.uid,
             isDemo: false,
           },
@@ -584,7 +648,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       await logAudit({
         action: 'IMPORT_SCHEDULE_EXCEL',
         module: 'Jadwal Kerja',
-        summary: `Mengimpor ${count} jadwal kerja dari file Excel "${importFileName}".`,
+        summary: `Mengimpor ${count} jadwal kerja dari file Excel "${importFileName}".`.slice(0, 500),
         actorUid: user.uid,
         actorName: user.displayName,
         actorRole: user.role,
@@ -593,8 +657,11 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       setImportModalOpen(false);
       setImportRows([]);
       notify('success', `${count} jadwal kerja berhasil disinkronkan dari Excel.`);
-    } catch {
-      notify('error', 'Gagal mengimpor jadwal kerja. Periksa izin akses dan isi file.');
+    } catch (err) {
+      notify(
+        'error',
+        formatScheduleSaveError(err, 'Gagal mengimpor jadwal kerja. Periksa izin akses dan isi file.'),
+      );
     } finally {
       setImporting(false);
     }
@@ -720,7 +787,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
       {/* Shift color legend */}
       <div className="flex flex-wrap items-center gap-2.5 text-xs">
         {SHIFT_OPTIONS.map((shift) => {
-          const timeHint = SHIFT_LABELS_ID[shift].match(/\(([^)]+)\)/)?.[1];
+          const timeHint = SHIFT_LABELS_ID[shift].match(/\((\d{2}:\d{2}\s*-\s*\d{2}:\d{2})\)/)?.[1];
           return (
             <span key={shift} className={`px-2.5 py-1 rounded-md font-medium ${SHIFT_STYLES[shift]}`}>
               {SHIFT_DISPLAY_ID[shift]}
@@ -790,7 +857,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
                                 <button
                                   type="button"
                                   onClick={() => (canEdit ? openAssign(emp.id, d) : undefined)}
-                                  title={`${SHIFT_DISPLAY_ID[item.shift] || item.shift} — ${SHIFT_LABELS_ID[item.shift] || item.shift}${item.notes ? ` · ${item.notes}` : ''}`}
+                                  title={`${SHIFT_DISPLAY_ID[item.shift] || item.shift} — ${SHIFT_LABELS_ID[item.shift] || item.shift}${item.shiftTask ? ` · Tugas: ${item.shiftTask}` : ''}${item.notes ? ` · ${item.notes}` : ''}`}
                                   className={`w-full py-1.5 px-1.5 rounded-md text-xs font-semibold whitespace-nowrap hover:opacity-85 ${
                                     canEdit ? 'cursor-pointer' : 'cursor-default'
                                   } ${
@@ -798,7 +865,12 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
                                     'bg-slate-700/40 text-slate-400 border border-slate-600/40'
                                   }`}
                                 >
-                                  {SHIFT_SHORT_ID[item.shift] || item.shift}
+                                  <div>{SHIFT_SHORT_ID[item.shift] || item.shift}</div>
+                                  {item.shiftTask && (
+                                    <div className="text-[9px] font-medium opacity-90 leading-tight mt-0.5">
+                                      {SHIFT_TASK_SHORT[item.shiftTask as ShiftTask] || item.shiftTask}
+                                    </div>
+                                  )}
                                 </button>
                               ) : canEdit ? (
                                 <button
@@ -825,6 +897,102 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
         </div>
       )}
 
+      {/* Task Shift Schedule Section */}
+      <section className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-slate-100">Jadwal Task Shift</h3>
+            <p className="text-xs text-slate-400">
+              Pembagian tugas harian (OP, Duty 1, Duty 2, CL, dan M CNS) berdasarkan periode yang sedang ditampilkan.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {SHIFT_TASK_OPTIONS.map((task) => (
+              <span key={task} className={`px-2 py-0.5 rounded-md font-medium ${SHIFT_TASK_STYLES[task]}`}>
+                {task}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#111827] border border-[#1F2D45] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#1F2D45] bg-[#0F172A] text-xs font-medium text-slate-400">
+                  <th className="py-3 px-4 sticky left-0 bg-[#0F172A] z-10 min-w-[205px] border-r border-[#1F2D45]">
+                    Task Shift
+                  </th>
+                  {dates.map((d) => {
+                    const isToday = d === todayISO();
+                    return (
+                      <th
+                        key={d}
+                        className={`py-2.5 px-1.5 text-center whitespace-nowrap ${
+                          viewMode === 'month' ? 'min-w-[88px]' : 'min-w-[110px]'
+                        } ${isToday ? 'text-[#E5C158] bg-[#D4AF37]/10' : ''}`}
+                      >
+                        <div>{dayName(d)}</div>
+                        <div className="font-mono text-[11px] tabular-nums">{d.slice(8)}</div>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1F2D45]">
+                {SHIFT_TASK_OPTIONS.map((task) => (
+                  <tr key={task} className="hover:bg-[#1E293B]/25">
+                    <td className="py-2.5 px-4 sticky left-0 bg-[#111827] z-10 border-r border-[#1F2D45]">
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold ${SHIFT_TASK_STYLES[task]}`}>
+                        {task}
+                      </span>
+                    </td>
+                    {dates.map((d) => {
+                      const assigned = taskScheduleMap.get(`${task}_${d}`) || [];
+                      return (
+                        <td key={d} className="p-1.5 align-top">
+                          <div className="flex flex-col gap-1 min-h-[34px]">
+                            {assigned.map((entry) => (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                onClick={() => (canEdit ? openAssign(entry.employeeId, d) : undefined)}
+                                title={`${entry.employeeName} · ${SHIFT_LABELS_ID[entry.shift] || entry.shift}${entry.notes ? ` · ${entry.notes}` : ''}`}
+                                className={`w-full text-left px-2 py-1 rounded-md text-[11px] leading-tight transition-opacity hover:opacity-85 ${
+                                  canEdit ? 'cursor-pointer' : 'cursor-default'
+                                } ${SHIFT_STYLES[entry.shift] || 'bg-slate-700/40 text-slate-300 border border-slate-600/40'}`}
+                              >
+                                <div className="font-semibold truncate">{entry.employeeName}</div>
+                                <div className="text-[10px] opacity-80 truncate">
+                                  {SHIFT_SHORT_ID[entry.shift] || entry.shift}
+                                </div>
+                              </button>
+                            ))}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openAssign(undefined, d, task)}
+                                aria-label={`Tetapkan ${task} tanggal ${d}`}
+                                className="w-full py-1 px-1.5 rounded-md text-[10px] text-slate-500 hover:text-[#E5C158] hover:bg-[#1E293B] border border-dashed border-transparent hover:border-[#D4AF37]/40 cursor-pointer"
+                              >
+                                {assigned.length === 0 ? '+ Tetapkan' : '+ Tambah'}
+                              </button>
+                            )}
+                            {!canEdit && assigned.length === 0 && (
+                              <span className="text-slate-600 text-xs text-center block py-1.5">-</span>
+                            )}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
@@ -839,7 +1007,7 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
               onChange={(e) => setForm({ ...form, employeeId: e.target.value })}
               className={inputClass}
             >
-              {employees.map((e) => (
+              {(editing ? employees : assignableEmployees).map((e) => (
                 <option key={e.id} value={e.id}>
                   {e.fullName} ({e.departmentSection})
                 </option>
@@ -865,6 +1033,20 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
               {SHIFT_OPTIONS.map((s) => (
                 <option key={s} value={s}>
                   {SHIFT_LABELS_ID[s]}
+                </option>
+              ))}
+            </select>
+          </InputField>
+          <InputField label="Task Shift (Opsional)">
+            <select
+              value={form.shiftTask}
+              onChange={(e) => setForm({ ...form, shiftTask: e.target.value as ShiftTask | '' })}
+              className={inputClass}
+            >
+              <option value="">— Tanpa Task Shift —</option>
+              {SHIFT_TASK_OPTIONS.map((t) => (
+                <option key={t} value={t}>
+                  {t}
                 </option>
               ))}
             </select>
@@ -975,8 +1157,8 @@ export function ScheduleModule({ user, schedules, employees, onRefresh, notify }
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2D45] bg-[#111827]">
-                {importRows.slice(0, 150).map((r) => (
-                  <tr key={`${r.rowNum}_${r.date}_${r.employeeCode}`} className={r.error ? 'bg-rose-500/5' : ''}>
+                {importRows.slice(0, 150).map((r, idx) => (
+                  <tr key={`${r.rowNum}_${r.date}_${r.employeeCode}_${idx}`} className={r.error ? 'bg-rose-500/5' : ''}>
                     <td className="py-2 px-3 font-mono text-slate-400">#{r.rowNum}</td>
                     <td className="py-2 px-3 whitespace-nowrap">
                       {r.error ? (

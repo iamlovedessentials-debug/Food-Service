@@ -171,27 +171,33 @@ service cloud.firestore {
 
     function isValidSalesRecord(data) {
       return data.keys().hasAll(['date', 'departmentSection', 'dailyBudget', 'salesThisYear', 'salesLastYear', 'createdByUid', 'createdByName', 'isDemo'])
-        && data.keys().hasOnly(['date', 'departmentSection', 'dailyBudget', 'salesThisYear', 'salesLastYear', 'notes', 'createdByUid', 'createdByName', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['date', 'departmentSection', 'dailyBudget', 'salesThisYear', 'salesLastYear', 'salesLastMonth', 'notes', 'createdByUid', 'createdByName', 'isDemo', 'createdAt', 'updatedAt'])
         && isStr(data.date, 8, 20)
         && isSalesSection(data.departmentSection)
         && data.dailyBudget is number && data.dailyBudget >= 0
         && data.salesThisYear is number && data.salesThisYear >= 0
         && data.salesLastYear is number && data.salesLastYear >= 0
+        && (!('salesLastMonth' in data) || data.salesLastMonth == null || (data.salesLastMonth is number && data.salesLastMonth >= 0))
         && isOptStr(data, 'notes', 500)
         && isValidId(data.createdByUid)
         && isStr(data.createdByName, 1, 120)
         && data.isDemo is bool;
     }
 
+    function isShiftTask(val) {
+      return val in ['OP (Opening)', 'Duty 1', 'Duty 2', 'CL (Closing)', 'M CNS'];
+    }
+
     function isValidWorkSchedule(data) {
       return data.keys().hasAll(['employeeId', 'employeeName', 'departmentSection', 'date', 'shift', 'createdByUid', 'isDemo'])
-        && data.keys().hasOnly(['employeeId', 'employeeName', 'linkedUserId', 'departmentSection', 'date', 'shift', 'notes', 'createdByUid', 'isDemo'])
+        && data.keys().hasOnly(['employeeId', 'employeeName', 'linkedUserId', 'departmentSection', 'date', 'shift', 'shiftTask', 'notes', 'createdByUid', 'isDemo'])
         && isStr(data.employeeId, 1, 128)
         && isStr(data.employeeName, 1, 120)
         && isOptStr(data, 'linkedUserId', 128)
         && isSection(data.departmentSection)
         && isStr(data.date, 8, 20)
-        && (data.shift in ['Morning Shift', 'Middle Shift', 'Afternoon Shift', 'Day Off', 'Annual Leave'])
+        && (data.shift in ['Morning Shift', 'Middle Shift', 'Afternoon Shift', '1 RTE', '2 RTE', '1 BAKE', 'MIDDLE BAKE', '2 BAKE', 'OP (OPENING)', 'DUTY 1', 'DUTY 2', 'CL', 'M CNS', 'MCU', 'Day Off', 'Annual Leave'])
+        && (!('shiftTask' in data) || data.shiftTask == null || data.shiftTask == '' || isShiftTask(data.shiftTask))
         && isOptStr(data, 'notes', 300)
         && isValidId(data.createdByUid)
         && data.isDemo is bool;

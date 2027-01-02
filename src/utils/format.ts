@@ -110,12 +110,29 @@ export function daysBetweenInclusive(start: string, end: string): number {
   return Math.max(1, diff + 1);
 }
 
-// Exact required KPI formulas
-export function calcSalesMetrics(salesThisYear: number, dailyBudget: number, salesLastYear: number) {
+// Exact required KPI formulas (backward-compatible with 3-arg callers)
+export function calcSalesMetrics(
+  salesThisYear: number,
+  dailyBudget: number,
+  salesLastYear: number,
+  salesLastMonth = 0,
+) {
   const salesVsBudget = salesThisYear - dailyBudget;
   const budgetAchievement = dailyBudget > 0 ? (salesThisYear / dailyBudget) * 100 : 0;
+  const budgetVariancePct = dailyBudget > 0 ? ((salesThisYear - dailyBudget) / dailyBudget) * 100 : 0;
+  const salesVsLastYear = salesThisYear - salesLastYear;
   const salesGrowth = salesLastYear > 0 ? ((salesThisYear - salesLastYear) / salesLastYear) * 100 : 0;
-  return { salesVsBudget, budgetAchievement, salesGrowth };
+  const salesVsLastMonth = salesThisYear - salesLastMonth;
+  const salesGrowthMoM = salesLastMonth > 0 ? ((salesThisYear - salesLastMonth) / salesLastMonth) * 100 : 0;
+  return {
+    salesVsBudget,
+    budgetAchievement,
+    budgetVariancePct,
+    salesVsLastYear,
+    salesGrowth,
+    salesVsLastMonth,
+    salesGrowthMoM,
+  };
 }
 
 export function calcEvaluationAverage(scores: EvaluationScores): number {
@@ -434,8 +451,29 @@ export function normalizeExcelDate(value: unknown): string | null {
 
 export function normalizeShiftValue(raw: unknown): ShiftCategory | null {
   if (raw === null || raw === undefined) return null;
-  const s = String(raw).trim().toLowerCase();
+  const s = String(raw).trim().toLowerCase().replace(/\s+/g, ' ');
   if (!s) return null;
+  if (s === '1 rte' || s === '1rte' || s === 'rte 1' || s === 'rte1') return '1 RTE';
+  if (s === '2 rte' || s === '2rte' || s === 'rte 2' || s === 'rte2') return '2 RTE';
+  if (s === '1 bake' || s === '1bake' || s === 'bake 1' || s === 'bake1') return '1 BAKE';
+  if (
+    s === 'middle bake' ||
+    s === 'middlebake' ||
+    s === 'm bake' ||
+    s === 'mbake' ||
+    s === 'm-bake' ||
+    s === 'mid bake' ||
+    s === 'midbake'
+  ) {
+    return 'MIDDLE BAKE';
+  }
+  if (s === '2 bake' || s === '2bake' || s === 'bake 2' || s === 'bake2') return '2 BAKE';
+  if (s === 'op' || s === 'opening' || s === 'op (opening)' || s.includes('opening')) return 'OP (OPENING)';
+  if (s === 'duty 1' || s === 'duty1' || s === 'd1') return 'DUTY 1';
+  if (s === 'duty 2' || s === 'duty2' || s === 'd2') return 'DUTY 2';
+  if (s === 'cl' || s === 'closing' || s === 'cl (closing)' || s.includes('closing')) return 'CL';
+  if (s === 'm cns' || s === 'mcns' || s === 'm-cns' || s.includes('cns')) return 'M CNS';
+  if (s === 'mcu' || s.includes('medical check')) return 'MCU';
   if (s === 'p' || s.includes('pagi') || s.includes('morning') || s.includes('04:00')) {
     return 'Morning Shift';
   }
@@ -469,8 +507,19 @@ const EXCEL_SHIFT_COLORS: Record<
   'Morning Shift': { bg: 'FFE0F2FE', fg: 'FF0369A1', label: 'P' },
   'Middle Shift': { bg: 'FFFEF3C7', fg: 'FF92400E', label: 'M' },
   'Afternoon Shift': { bg: 'FFE0E7FF', fg: 'FF3730A3', label: 'S' },
+  '1 RTE': { bg: 'FFFEF3C7', fg: 'FFB45309', label: '1 RTE' },
+  '2 RTE': { bg: 'FFFFEDD5', fg: 'FFC2410C', label: '2 RTE' },
+  '1 BAKE': { bg: 'FFCFFAFE', fg: 'FF0E7490', label: '1 BAKE' },
+  'MIDDLE BAKE': { bg: 'FFEDE9FE', fg: 'FF5B21B6', label: 'M BAKE' },
+  '2 BAKE': { bg: 'FFF3E8FF', fg: 'FF7E22CE', label: '2 BAKE' },
+  'OP (OPENING)': { bg: 'FFD1FAE5', fg: 'FF065F46', label: 'OP' },
+  'DUTY 1': { bg: 'FFCCFBF1', fg: 'FF115E59', label: 'DUTY 1' },
+  'DUTY 2': { bg: 'FFDBEAFE', fg: 'FF1E40AF', label: 'DUTY 2' },
+  CL: { bg: 'FFFFE4E6', fg: 'FF9F1239', label: 'CL' },
+  'M CNS': { bg: 'FFFEF9C3', fg: 'FF854D0E', label: 'M CNS' },
+  MCU: { bg: 'FFFAE8FF', fg: 'FF86198F', label: 'MCU' },
   'Day Off': { bg: 'FFE2E8F0', fg: 'FF334155', label: 'O' },
-  'Annual Leave': { bg: 'FFD1FAE5', fg: 'FF065F46', label: 'AL' },
+  'Annual Leave': { bg: 'FFECFCCB', fg: 'FF3F6212', label: 'AL' },
 };
 
 function colIndexToLetter(col1Based: number): string {
@@ -497,14 +546,14 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
       const secA = SECTION_ORDER[a.departmentSection] ?? 99;
       const secB = SECTION_ORDER[b.departmentSection] ?? 99;
       if (secA !== secB) return secA - secB;
-      const cmpSec = a.departmentSection.localeCompare(b.departmentSection, 'id');
+      const cmpSec = (a.departmentSection || '').localeCompare(b.departmentSection || '', 'id');
       if (cmpSec !== 0) return cmpSec;
       const rankA = getPositionRank(a.jobPosition);
       const rankB = getPositionRank(b.jobPosition);
       if (rankA !== rankB) return rankA - rankB;
       const cmpPos = (a.jobPosition || '').localeCompare(b.jobPosition || '', 'id');
       if (cmpPos !== 0) return cmpPos;
-      return a.fullName.localeCompare(b.fullName, 'id');
+      return (a.fullName || '').localeCompare(b.fullName || '', 'id');
     });
 
   const scheduleLookup = new Map<string, WorkSchedule>();
@@ -566,13 +615,13 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
         )} (Bulanan)`;
   ws.mergeCells(2, 1, 2, totalCols);
   const subCell = ws.getCell(2, 1);
-  subCell.value = `Periode: ${periodLabel}  ·  Klik sel tanggal lalu pilih kode shift (P, M, S, O, AL)`;
+  subCell.value = `Periode: ${periodLabel}  ·  Kode: P, M, S, 1 RTE, 2 RTE, 1 BAKE, M BAKE, 2 BAKE, OP, DUTY 1, DUTY 2, CL, M CNS, MCU, O, AL`;
   subCell.font = { name: 'Calibri', size: 10, color: { argb: 'FFE2E8F0' } };
   subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
   subCell.alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getRow(2).height = 20;
 
-  // Row 3: Color-coded Shift Legend
+  // Rows 3–4: Color-coded Shift Legend (split evenly across 2 rows to fit weekly width safely)
   const legendItems = SHIFT_OPTIONS.map((shift) => {
     const style = EXCEL_SHIFT_COLORS[shift];
     return {
@@ -581,26 +630,29 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
       fg: style.fg,
     };
   });
-  const baseSpan = Math.floor(totalCols / legendItems.length);
-  let cursorCol = 1;
-  legendItems.forEach((item, idx) => {
-    const span = idx === legendItems.length - 1 ? totalCols - cursorCol + 1 : Math.max(1, baseSpan);
-    const endCol = cursorCol + span - 1;
-    if (endCol > cursorCol) {
-      ws.mergeCells(3, cursorCol, 3, endCol);
-    }
-    const c = ws.getCell(3, cursorCol);
-    c.value = item.text;
-    c.font = { name: 'Calibri', size: 9, bold: true, color: { argb: item.fg } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: item.bg } };
-    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    c.border = thinBorder;
-    cursorCol = endCol + 1;
-  });
-  ws.getRow(3).height = 22;
-
-  // Row 4: Spacer
-  ws.getRow(4).height = 8;
+  const renderLegendRow = (rowNum: number, items: typeof legendItems) => {
+    if (items.length === 0) return;
+    const baseSpan = Math.floor(totalCols / items.length);
+    let cursorCol = 1;
+    items.forEach((item, idx) => {
+      const span = idx === items.length - 1 ? totalCols - cursorCol + 1 : Math.max(1, baseSpan);
+      const endCol = Math.min(totalCols, cursorCol + span - 1);
+      if (endCol > cursorCol) {
+        ws.mergeCells(rowNum, cursorCol, rowNum, endCol);
+      }
+      const c = ws.getCell(rowNum, cursorCol);
+      c.value = item.text;
+      c.font = { name: 'Calibri', size: 8, bold: true, color: { argb: item.fg } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: item.bg } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      c.border = thinBorder;
+      cursorCol = endCol + 1;
+    });
+    ws.getRow(rowNum).height = 22;
+  };
+  const mid = Math.ceil(legendItems.length / 2);
+  renderLegendRow(3, legendItems.slice(0, mid));
+  renderLegendRow(4, legendItems.slice(mid));
 
   // Rows 5–6: Table Headers (exact mirror of app)
   const fixedHeaders = ['ID Karyawan', 'Nama Karyawan', 'Jabatan', 'Seksi'];
@@ -719,13 +771,13 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
         activeDates.forEach((dateStr, dIdx) => {
           const col = 5 + dIdx;
           const existing = scheduleLookup.get(`${emp.id}_${dateStr}`);
-          const code = existing ? SHIFT_SHORT_ID[existing.shift] : '';
+          const st = existing ? EXCEL_SHIFT_COLORS[existing.shift] : undefined;
+          const code = existing ? SHIFT_SHORT_ID[existing.shift] || '' : '';
           const c = ws.getCell(rowPtr, col);
           c.value = code || null;
           c.alignment = { vertical: 'middle', horizontal: 'center' };
           c.border = thinBorder;
-          if (existing) {
-            const st = EXCEL_SHIFT_COLORS[existing.shift];
+          if (st) {
             c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: st.bg } };
             c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: st.fg } };
           } else {
@@ -735,14 +787,14 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
           c.dataValidation = {
             type: 'list',
             allowBlank: true,
-            formulae: ['"P,M,S,O,AL"'],
+            formulae: ['"P,M,S,1 RTE,2 RTE,1 BAKE,M BAKE,2 BAKE,OP,DUTY 1,DUTY 2,CL,M CNS,MCU,O,AL"'],
             showErrorMessage: true,
             errorStyle: 'information',
             errorTitle: 'Kode Shift',
-            error: 'Gunakan kode shift: P (Pagi), M (Middle), S (Siang), O (Off), atau AL (Cuti).',
+            error: 'Gunakan kode: P, M, S, 1 RTE, 2 RTE, 1 BAKE, M BAKE, 2 BAKE, OP, DUTY 1, DUTY 2, CL, M CNS, MCU, O, atau AL.',
             showInputMessage: true,
             promptTitle: 'Pilih Shift',
-            prompt: 'P = Pagi · M = Middle · S = Siang · O = Off · AL = Cuti',
+            prompt: 'P/1 RTE/1 BAKE · M/M BAKE · S/2 RTE/2 BAKE · OP · DUTY 1 · DUTY 2 · CL · M CNS · MCU · O · AL',
           };
         });
 
@@ -860,7 +912,7 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
     });
   });
 
-  const tipsStart = 11;
+  const tipsStart = 4 + SHIFT_OPTIONS.length + 2;
   wsGuide.mergeCells(`A${tipsStart}:D${tipsStart}`);
   const tipsHdr = wsGuide.getCell(`A${tipsStart}`);
   tipsHdr.value = 'LANGKAH PENGGUNAAN';
@@ -869,7 +921,7 @@ export async function downloadScheduleTemplate(options: ScheduleTemplateOptions)
 
   const tips = [
     '1. Buka sheet "Jadwal Kerja". Tata letak baris dan kolom sama persis dengan tampilan di aplikasi (dikelompokkan per Seksi dari jabatan tertinggi ke terendah).',
-    '2. Klik sel pada tanggal yang diinginkan lalu pilih kode shift dari dropdown (P, M, S, O, atau AL). Warna sel akan otomatis berubah.',
+    '2. Klik sel pada tanggal yang diinginkan lalu pilih kode shift dari dropdown (lihat tabel kode shift di atas). Warna sel akan otomatis berubah.',
     '3. Sel yang dikosongkan akan dilewati saat proses impor sehingga aman bila hanya ingin mengisi sebagian tanggal.',
     '4. Jangan mengubah baris header tanggal (baris 5–6) maupun kolom ID Karyawan agar sistem dapat menyinkronkan data dengan akurat.',
     '5. Simpan file Excel (.xlsx), lalu klik tombol "Impor Excel" pada menu Jadwal Kerja di aplikasi untuk melihat pratinjau dan menyinkronkan.',

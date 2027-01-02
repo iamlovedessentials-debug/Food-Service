@@ -166,7 +166,19 @@ export interface OpnameParseResult {
   missingHeaders: string[];
 }
 
+export interface AllDeptOpnameParseResult {
+  fileName: string;
+  detectedMode: 'multi-sheet' | 'category-column' | 'unknown';
+  sheetsRead: string[];
+  rowsByCategory: Record<StockOpnameCategory, ParsedOpnameRow[]>;
+  errorsByCategory: Record<StockOpnameCategory, OpnameValidationError[]>;
+  unmappedErrors: OpnameValidationError[];
+  totalValidRows: number;
+  totalErrors: number;
+}
+
 const HEADER_ALIASES: Record<string, string[]> = {
+  category: ['category', 'kategori', 'department', 'departemen', 'dept', 'seksi', 'section', 'divisi'],
   sku: ['sku', 'kode', 'kode sku', 'item code', 'plu', 'barcode', 'code'],
   inner: ['inner', 'pack', 'unit', 'kemasan', 'isi', 'uom', 'satuan'],
   description: ['description', 'deskripsi', 'nama barang', 'nama produk', 'item name', 'produk', 'nama'],
@@ -180,6 +192,21 @@ const HEADER_ALIASES: Record<string, string[]> = {
   expDate: ['exp date', 'expired date', 'expiry date', 'exp', 'ed', 'tanggal kadaluarsa', 'kadaluarsa', 'tgl exp'],
   cost: ['cost', 'unit cost', 'harga modal', 'hpp', 'harga satuan', 'biaya', 'modal'],
 };
+
+export function normalizeOpnameCategory(raw: unknown): StockOpnameCategory | null {
+  const s = String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!s) return null;
+  if (s.includes('bakery') || s.includes('roti') || s.includes('bread') || s.includes('donut') || s === 'bky') {
+    return 'Bakery';
+  }
+  if (s.includes('hot food') || s.includes('hotfood') || s.includes('siap saji') || s.includes('hot') || s === 'hfd') {
+    return 'Hot Food';
+  }
+  if (s.includes('pack') || s.includes('kemas') || s.includes('packaging') || s === 'pk') {
+    return 'Pack';
+  }
+  return null;
+}
 
 function normHeader(val: unknown): string {
   return String(val ?? '')
@@ -600,6 +627,384 @@ export async function parseStockOpnameExcel(file: File): Promise<OpnameParseResu
   };
 }
 
+interface SheetRowWithCategory extends ParsedOpnameRow {
+  rowCategory: StockOpnameCategory | null;
+  excelRowNo: number;
+}
+
+function parseSingleOpnameSheet(
+  ws: XLSX.WorkSheet,
+  fallbackCategory: StockOpnameCategory | null,
+): {
+  headerFound: boolean;
+  hasCategoryCol: boolean;
+  rows: SheetRowWithCategory[];
+  errors: OpnameValidationError[];
+} {
+  const grid: unknown[][] = XLSX.utils.sheet_to_json(ws, {
+    header: 1,
+    defval: '',
+    raw: true,
+  });
+
+  let headerRowIdx = -1;
+  let colMap: Record<string, number> = {};
+  let locCols: Array<{ colIdx: number; label: string }> = [];
+
+  for (let r = 0; r < Math.min(grid.length, 15); r++) {
+    const row = grid[r] || [];
+    const candidateMap: Record<string, number> = {};
+    const candidateLocCols: Array<{ colIdx: number; label: string }> = [];
+
+    row.forEach((cell, cIdx) => {
+      const rawLabel = String(cell ?? '').trim();
+      const h = normHeader(rawLabel);
+      if (!h) return;
+      if (isNumberedLocationHeader(h)) {
+        candidateLocCols.push({ colIdx: cIdx, label: rawLabel.slice(0, 120) });
+        return;
+      }
+      for (const [key, aliases] of Object.entries(HEADER_ALIASES)) {
+        if (candidateMap[key] !== undefined) continue;
+        if (aliases.includes(h)) {
+          candidateMap[key] = cIdx;
+        }
+      }
+    });
+
+    if (candidateMap.sku !== undefined && candidateMap.description !== undefined) {
+      headerRowIdx = r;
+      colMap = candidateMap;
+
+      if (
+        candidateMap.qty !== undefined &&
+        candidateMap.expDate !== undefined &&
+        candidateMap.expDate - candidateMap.qty > 1
+      ) {
+        const usedCols = new Set(candidateLocCols.map((c) => c.colIdx));
+        const betweenCols: Array<{ colIdx: number; label: string }> = [];
+        for (let c = candidateMap.qty + 1; c < candidateMap.expDate; c++) {
+          const rawLabel = String(row[c] ?? '').trim();
+          const h = normHeader(rawLabel);
+          if (
+            !usedCols.has(c) &&
+            c === candidateMap.location &&
+            candidateMap.expDate - candidateMap.qty === 2 &&
+            HEADER_ALIASES.location.includes(h)
+          ) {
+            continue;
+          }
+          betweenCols.push({
+            colIdx: c,
+            label: (rawLabel || `Location ${c - candidateMap.qty}`).slice(0, 120),
+          });
+        }
+        const merged = [...candidateLocCols, ...betweenCols];
+        const seenIdx = new Set<number>();
+        locCols = merged
+          .filter((item) => {
+            if (seenIdx.has(item.colIdx)) return false;
+            seenIdx.add(item.colIdx);
+            return true;
+          })
+          .sort((a, b) => a.colIdx - b.colIdx)
+          .slice(0, LOCATION_COLUMN_COUNT);
+      } else {
+        locCols = candidateLocCols.slice(0, LOCATION_COLUMN_COUNT);
+      }
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1) {
+    return { headerFound: false, hasCategoryCol: false, rows: [], errors: [] };
+  }
+
+  const hasCategoryCol = colMap.category !== undefined;
+  const rows: SheetRowWithCategory[] = [];
+  const errors: OpnameValidationError[] = [];
+  const seenKey = new Set<string>();
+
+  for (let r = headerRowIdx + 1; r < grid.length; r++) {
+    const row = grid[r] || [];
+    const excelRowNo = r + 1;
+    const skuRaw = String(row[colMap.sku] ?? '').trim();
+    const descRaw = String(row[colMap.description] ?? '').trim();
+    const lowerSku = skuRaw.toLowerCase();
+    const lowerDesc = descRaw.toLowerCase();
+
+    if (!skuRaw && !descRaw) continue;
+    if (
+      lowerSku === 'total' ||
+      lowerSku.startsWith('total ') ||
+      lowerDesc.startsWith('total ') ||
+      lowerSku === 'grand total' ||
+      lowerDesc === 'grand total'
+    ) {
+      continue;
+    }
+
+    const rowErrors: OpnameValidationError[] = [];
+    const rowCategory =
+      (hasCategoryCol ? normalizeOpnameCategory(row[colMap.category]) : null) || fallbackCategory;
+
+    if (!rowCategory) {
+      rowErrors.push({
+        rowNumber: excelRowNo,
+        column: hasCategoryCol ? 'Category' : 'Sheet',
+        message: 'Kategori tidak dikenali (gunakan Bakery, Hot Food, atau Pack).',
+      });
+    }
+
+    const dupKey = `${rowCategory || 'NONE'}__${skuRaw.toUpperCase()}`;
+    if (!skuRaw) {
+      rowErrors.push({ rowNumber: excelRowNo, column: 'SKU', message: 'SKU wajib diisi.' });
+    } else if (seenKey.has(dupKey)) {
+      rowErrors.push({
+        rowNumber: excelRowNo,
+        column: 'SKU',
+        message: `SKU "${skuRaw}" duplikat dalam ${rowCategory || 'sheet ini'}.`,
+      });
+    }
+
+    if (!descRaw) {
+      rowErrors.push({ rowNumber: excelRowNo, column: 'Description', message: 'Description wajib diisi.' });
+    }
+
+    const numField = (key: string, label: string): number => {
+      if (colMap[key] === undefined) return 0;
+      const parsed = parseExcelNumber(row[colMap[key]]);
+      if (!parsed.ok) {
+        rowErrors.push({
+          rowNumber: excelRowNo,
+          column: label,
+          message: `Nilai "${row[colMap[key]]}" bukan angka valid.`,
+        });
+        return 0;
+      }
+      if (parsed.value < 0) {
+        rowErrors.push({
+          rowNumber: excelRowNo,
+          column: label,
+          message: 'Nilai tidak boleh negatif.',
+        });
+        return 0;
+      }
+      return parsed.value;
+    };
+
+    const beginning = numField('beginning', 'Beginning');
+    const transferIn = numField('transferIn', 'Transfer In');
+    const transferOut = numField('transferOut', 'Transfer Out');
+    const po = numField('po', 'PO');
+    const inventory = numField('inventory', 'Inventory');
+    let qty = numField('qty', 'Qty');
+    const cost = numField('cost', 'Cost');
+
+    const locationCounts: ParsedLocationCount[] = [];
+    const textLocations: string[] = [];
+    let hasNumericLocEntry = false;
+    let locQtySum = 0;
+
+    if (locCols.length > 0) {
+      for (const lc of locCols) {
+        const rawCell = row[lc.colIdx];
+        if (rawCell === null || rawCell === undefined || String(rawCell).trim() === '') continue;
+        const parsed = parseExcelNumber(rawCell);
+        if (parsed.ok) {
+          if (parsed.value < 0) {
+            rowErrors.push({
+              rowNumber: excelRowNo,
+              column: lc.label,
+              message: 'Nilai lokasi tidak boleh negatif.',
+            });
+            continue;
+          }
+          if (parsed.value > 0) {
+            hasNumericLocEntry = true;
+            locQtySum += parsed.value;
+            locationCounts.push({ location: lc.label, qty: parsed.value });
+          }
+        } else {
+          const textVal = String(rawCell).trim().slice(0, 120);
+          if (textVal && textVal !== '-') textLocations.push(textVal);
+        }
+      }
+    }
+
+    if (hasNumericLocEntry) qty = locQtySum;
+
+    const combinedLocation =
+      locationCounts.length > 0
+        ? Array.from(new Set([...locationCounts.map((c) => c.location), ...textLocations]))
+            .join(', ')
+            .slice(0, 160)
+        : textLocations.length > 0
+          ? Array.from(new Set(textLocations)).join(', ').slice(0, 160)
+          : colMap.location !== undefined
+            ? String(row[colMap.location] ?? '').trim().slice(0, 160)
+            : '';
+
+    let expDate: string | undefined;
+    if (colMap.expDate !== undefined) {
+      const parsedDate = parseExcelDate(row[colMap.expDate]);
+      if (!parsedDate.ok) {
+        rowErrors.push({
+          rowNumber: excelRowNo,
+          column: 'Exp Date',
+          message: `Format tanggal "${row[colMap.expDate]}" tidak valid (gunakan YYYY-MM-DD).`,
+        });
+      } else {
+        expDate = parsedDate.value;
+      }
+    }
+
+    if (rowErrors.length > 0) {
+      errors.push(...rowErrors);
+      continue;
+    }
+
+    seenKey.add(dupKey);
+    rows.push({
+      rowNo: rows.length + 1,
+      sku: skuRaw.slice(0, 64),
+      inner: colMap.inner !== undefined ? String(row[colMap.inner] ?? '').trim().slice(0, 64) : '',
+      description: descRaw.slice(0, 200),
+      beginning,
+      transferIn,
+      transferOut,
+      po,
+      inventory,
+      qty,
+      location: combinedLocation,
+      locationCounts: locationCounts.length > 0 ? locationCounts : undefined,
+      expDate,
+      cost,
+      rowCategory,
+      excelRowNo,
+    });
+  }
+
+  return { headerFound: true, hasCategoryCol, rows, errors };
+}
+
+export async function parseAllDepartmentsStockOpnameExcel(
+  file: File,
+): Promise<AllDeptOpnameParseResult> {
+  const emptyBuckets = (): Record<StockOpnameCategory, ParsedOpnameRow[]> => ({
+    Bakery: [],
+    'Hot Food': [],
+    Pack: [],
+  });
+  const emptyErrors = (): Record<StockOpnameCategory, OpnameValidationError[]> => ({
+    Bakery: [],
+    'Hot Food': [],
+    Pack: [],
+  });
+
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith('.xlsx') && !lower.endsWith('.xls')) {
+    return {
+      fileName: file.name,
+      detectedMode: 'unknown',
+      sheetsRead: [],
+      rowsByCategory: emptyBuckets(),
+      errorsByCategory: emptyErrors(),
+      unmappedErrors: [{ rowNumber: 0, column: 'File', message: 'Format file harus .xlsx atau .xls.' }],
+      totalValidRows: 0,
+      totalErrors: 1,
+    };
+  }
+
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const dataSheets = wb.SheetNames.filter((n) => {
+    const l = n.toLowerCase();
+    return !l.includes('panduan') && !l.includes('guide') && !l.includes('petunjuk');
+  });
+
+  const rowsByCategory = emptyBuckets();
+  const errorsByCategory = emptyErrors();
+  const unmappedErrors: OpnameValidationError[] = [];
+  const sheetsRead: string[] = [];
+  let sawCategoryCol = false;
+  let sawDeptSheet = false;
+
+  for (const sheetName of dataSheets) {
+    const sheetCat = normalizeOpnameCategory(sheetName);
+    const res = parseSingleOpnameSheet(wb.Sheets[sheetName], sheetCat);
+    if (!res.headerFound) continue;
+
+    sheetsRead.push(sheetName);
+    if (res.hasCategoryCol) sawCategoryCol = true;
+    if (sheetCat) sawDeptSheet = true;
+
+    res.rows.forEach((r) => {
+      const targetCat = r.rowCategory;
+      if (!targetCat) {
+        unmappedErrors.push({
+          rowNumber: r.excelRowNo,
+          column: sheetName,
+          message: `SKU "${r.sku}" tidak memiliki departemen valid (Bakery / Hot Food / Pack).`,
+        });
+        return;
+      }
+      const { rowCategory: _rc, excelRowNo: _er, ...cleanRow } = r;
+      void _rc;
+      void _er;
+      const bucket = rowsByCategory[targetCat];
+      // Prevent duplicate SKU across multiple sheets targeting same category
+      if (bucket.some((x) => x.sku.toUpperCase() === cleanRow.sku.toUpperCase())) {
+        errorsByCategory[targetCat].push({
+          rowNumber: r.excelRowNo,
+          column: `SKU (${sheetName})`,
+          message: `SKU "${cleanRow.sku}" duplikat di kategori ${targetCat}.`,
+        });
+        return;
+      }
+      bucket.push({ ...cleanRow, rowNo: bucket.length + 1 });
+    });
+
+    if (sheetCat) {
+      errorsByCategory[sheetCat].push(
+        ...res.errors.map((e) => ({ ...e, column: `${e.column} (${sheetName})` })),
+      );
+    } else {
+      unmappedErrors.push(
+        ...res.errors.map((e) => ({ ...e, column: `${e.column} (${sheetName})` })),
+      );
+    }
+  }
+
+  if (sheetsRead.length === 0) {
+    unmappedErrors.push({
+      rowNumber: 0,
+      column: 'Template',
+      message:
+        'Tidak ditemukan sheet data yang valid. Gunakan "Template Semua Dept" (sheet Opname Bakery, Opname Hot Food, Opname Pack) atau sertakan kolom Category.',
+    });
+  }
+
+  const totalValidRows = STOCK_OPNAME_CATEGORIES.reduce(
+    (sum, cat) => sum + rowsByCategory[cat].length,
+    0,
+  );
+  const totalErrors =
+    unmappedErrors.length +
+    STOCK_OPNAME_CATEGORIES.reduce((sum, cat) => sum + errorsByCategory[cat].length, 0);
+
+  return {
+    fileName: file.name,
+    detectedMode: sawDeptSheet ? 'multi-sheet' : sawCategoryCol ? 'category-column' : 'unknown',
+    sheetsRead,
+    rowsByCategory,
+    errorsByCategory,
+    unmappedErrors,
+    totalValidRows,
+    totalErrors,
+  };
+}
+
 // --- Shared Excel Styling Helpers ---
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -773,12 +1178,8 @@ const SAMPLE_ROWS_BY_CATEGORY: Record<StockOpnameCategory, Array<ParsedOpnameRow
   ],
 };
 
-// --- 1. Downloadable 36-Column Template (with 22 Separate Location Columns & COGS Qty) ---
-export async function downloadStockOpnameTemplate(category: StockOpnameCategory) {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = 'Food Service Management System';
-  wb.created = new Date();
-
+// Shared sheet builder for single-department and all-departments Stock Opname templates
+function buildOpnameTemplateSheet(wb: ExcelJS.Workbook, category: StockOpnameCategory) {
   const totalCols = OPNAME_TEMPLATE_COLUMNS.length; // 36 (A..AJ)
   const firstLocCol = 10; // J
   const lastLocCol = firstLocCol + LOCATION_COLUMN_COUNT - 1; // 31 (AE)
@@ -970,7 +1371,10 @@ export async function downloadStockOpnameTemplate(category: StockOpnameCategory)
   }
   tr.height = 24;
 
-  // Panduan Sheet
+  return ws;
+}
+
+function appendOpnameGuideSheet(wb: ExcelJS.Workbook, modeLabel: string) {
   const guide = wb.addWorksheet('Panduan');
   guide.getColumn(1).width = 26;
   guide.getColumn(2).width = 74;
@@ -998,10 +1402,7 @@ export async function downloadStockOpnameTemplate(category: StockOpnameCategory)
       'Input Mobile / Multi-Lokasi',
       'Setelah diunggah, karyawan juga dapat memakai pop-up Stock Opname di HP untuk mengisi Qty, Location, dan Exp Date. Semua lokasi otomatis digabungkan.',
     ],
-    [
-      'Kategori Terpisah',
-      `Template ini untuk kategori ${category}. Gunakan tab masing-masing untuk Bakery, Hot Food, dan Pack.`,
-    ],
+    ['Cakupan Departemen', modeLabel],
   ];
   instructions.forEach(([k, v], i) => {
     const r = guide.getRow(3 + i);
@@ -1014,9 +1415,35 @@ export async function downloadStockOpnameTemplate(category: StockOpnameCategory)
     r.getCell(2).border = THIN_BORDER;
     r.height = 28;
   });
+}
 
+// --- 1a. Downloadable Single-Category Template ---
+export async function downloadStockOpnameTemplate(category: StockOpnameCategory) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Food Service Management System';
+  wb.created = new Date();
+  buildOpnameTemplateSheet(wb, category);
+  appendOpnameGuideSheet(
+    wb,
+    `Template ini khusus kategori ${category}. Untuk mengunggah semua departemen sekaligus, gunakan tombol "Template Semua Dept".`,
+  );
   const safeCat = category.replace(/\s+/g, '_');
   await triggerExcelDownload(wb, `Template_Stock_Opname_${safeCat}.xlsx`);
+}
+
+// --- 1b. Downloadable Unified All-Departments Template (Bakery, Hot Food, Pack in 1 file) ---
+export async function downloadAllDepartmentsOpnameTemplate() {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Food Service Management System';
+  wb.created = new Date();
+  STOCK_OPNAME_CATEGORIES.forEach((cat) => {
+    buildOpnameTemplateSheet(wb, cat);
+  });
+  appendOpnameGuideSheet(
+    wb,
+    'File ini berisi 3 sheet departemen (Opname Bakery, Opname Hot Food, Opname Pack). Cukup isi lalu unggah 1 file ini lewat tombol "Upload Semua Dept" untuk mengisi seluruh departemen sekaligus.',
+  );
+  await triggerExcelDownload(wb, 'Template_Stock_Opname_Semua_Departemen.xlsx');
 }
 
 // Map all distinct locations present in exported countEntries/items onto the 22 location columns

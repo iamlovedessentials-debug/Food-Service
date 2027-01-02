@@ -43,11 +43,14 @@ import {
 import {
   calcFinancialMetrics,
   calcStockOpnameMetrics,
+  downloadAllDepartmentsOpnameTemplate,
   downloadStockOpnameTemplate,
   exportStockOpnameExcel,
   LOCATION_COLUMNS,
+  parseAllDepartmentsStockOpnameExcel,
   parseStockOpnameExcel,
   TAX_MULTIPLIER,
+  type AllDeptOpnameParseResult,
   type OpnameParseResult,
 } from '../../utils/stockOpnameExcel';
 import {
@@ -197,13 +200,21 @@ export function StockOpnameModule({
   const [finDrafts, setFinDrafts] = useState<Record<string, FinDraft>>({});
   const [savingFin, setSavingFin] = useState<boolean>(false);
 
-  // Excel upload & validation state
+  // Excel upload & validation state (single category)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [parsing, setParsing] = useState<boolean>(false);
   const [parseResult, setParseResult] = useState<OpnameParseResult | null>(null);
   const [replaceBatch, setReplaceBatch] = useState<boolean>(false);
   const [ackErrors, setAckErrors] = useState<boolean>(false);
   const [committingImport, setCommittingImport] = useState<boolean>(false);
+
+  // Unified all-departments Excel upload state (Bakery + Hot Food + Pack from 1 file)
+  const allFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [allParsing, setAllParsing] = useState<boolean>(false);
+  const [allParseResult, setAllParseResult] = useState<AllDeptOpnameParseResult | null>(null);
+  const [allReplaceBatch, setAllReplaceBatch] = useState<boolean>(false);
+  const [allAckErrors, setAllAckErrors] = useState<boolean>(false);
+  const [committingAllImport, setCommittingAllImport] = useState<boolean>(false);
 
   // Delete & export state
   const [deleteTarget, setDeleteTarget] = useState<StockOpnameItem | null>(null);
@@ -725,6 +736,68 @@ export function StockOpnameModule({
     }
   };
 
+  const handleDownloadAllTemplate = async () => {
+    try {
+      await downloadAllDepartmentsOpnameTemplate();
+      notify('success', 'Template Excel Semua Departemen (Bakery, Hot Food, Pack) berhasil diunduh.');
+    } catch {
+      notify('error', 'Gagal membuat template Excel gabungan.');
+    }
+  };
+
+  const handleAllFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAllParsing(true);
+    setAllReplaceBatch(false);
+    setAllAckErrors(false);
+    try {
+      const res = await parseAllDepartmentsStockOpnameExcel(file);
+      setAllParseResult(res);
+    } catch {
+      notify('error', 'File Excel tidak dapat dibaca. Pastikan format .xlsx/.xls valid.');
+    } finally {
+      setAllParsing(false);
+    }
+  };
+
+  const handleConfirmAllImport = async () => {
+    if (!allParseResult || allParseResult.totalValidRows === 0) return;
+    setCommittingAllImport(true);
+    try {
+      let totalImported = 0;
+      const summaryParts: string[] = [];
+      for (const cat of STOCK_OPNAME_CATEGORIES) {
+        const rows = allParseResult.rowsByCategory[cat];
+        if (rows.length === 0) continue;
+        const count = await batchUpsertStockOpnameItems({
+          category: cat,
+          opnameDate: uploadDate,
+          rows,
+          sourceFile: allParseResult.fileName,
+          replaceExistingForDate: isManager && allReplaceBatch,
+          existingItems: items,
+          existingCounts: countEntries,
+          actor: user,
+        });
+        totalImported += count;
+        summaryParts.push(`${cat}: ${count}`);
+      }
+      setAllParseResult(null);
+      setCatDateFilter('ALL');
+      await onRefresh();
+      notify(
+        'success',
+        `${totalImported} SKU berhasil diimpor sekaligus (${summaryParts.join(', ')}).`,
+      );
+    } catch {
+      notify('error', 'Gagal menyinkronkan data semua departemen ke database.');
+    } finally {
+      setCommittingAllImport(false);
+    }
+  };
+
   const handleExportExcel = async (scope: 'category' | 'consolidated') => {
     setExporting(true);
     try {
@@ -1010,6 +1083,34 @@ export function StockOpnameModule({
         subtitle="Template Excel 22 kolom lokasi, input cepat Android multi-lokasi, COGS Qty (Persediaan − Ending Stock), dan laporan margin real-time."
         action={
           <div className="flex items-center gap-2 flex-wrap">
+            {canUpload && (
+              <>
+                <input
+                  ref={allFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleAllFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={handleDownloadAllTemplate}
+                  className={btnSecondaryClass}
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-[#E5C158]" />
+                  <span>Template Semua Dept</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={allParsing}
+                  onClick={() => allFileInputRef.current?.click()}
+                  className={btnPrimaryClass}
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{allParsing ? 'Membaca Excel...' : 'Upload Semua Dept'}</span>
+                </button>
+              </>
+            )}
             {isManager && (items.length > 0 || countEntries.length > 0 || financials.length > 0) && (
               <button
                 type="button"
@@ -1024,7 +1125,7 @@ export function StockOpnameModule({
               type="button"
               disabled={exporting || items.length === 0}
               onClick={() => handleExportExcel('consolidated')}
-              className={btnPrimaryClass}
+              className={btnSecondaryClass}
             >
               <Download className="w-4 h-4" />
               <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
@@ -2888,6 +2989,164 @@ export function StockOpnameModule({
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Unified All-Departments Excel Import Preview Modal */}
+      <Modal
+        open={Boolean(allParseResult)}
+        onClose={() => {
+          if (!committingAllImport) setAllParseResult(null);
+        }}
+        title="Impor Sekaligus Semua Departemen"
+        subtitle={
+          allParseResult
+            ? `${allParseResult.fileName} · Mode: ${
+                allParseResult.detectedMode === 'multi-sheet'
+                  ? 'Multi-Sheet Departemen'
+                  : allParseResult.detectedMode === 'category-column'
+                    ? 'Kolom Kategori'
+                    : 'Format Belum Dikenali'
+              }`
+            : undefined
+        }
+        maxWidth="max-w-3xl"
+      >
+        {allParseResult && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <label className="space-y-1">
+                <span className="block text-xs font-medium text-slate-300">
+                  Tanggal Opname untuk Semua Departemen
+                </span>
+                <input
+                  type="date"
+                  value={uploadDate}
+                  onChange={(e) => setUploadDate(e.target.value)}
+                  className={`${inputClass} w-48 font-mono text-sm`}
+                />
+              </label>
+              <p className="text-xs text-slate-400">
+                Sheet terbaca:{' '}
+                <span className="text-slate-200 font-medium">
+                  {allParseResult.sheetsRead.length > 0
+                    ? allParseResult.sheetsRead.join(', ')
+                    : '-'}
+                </span>
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              {STOCK_OPNAME_CATEGORIES.map((cat) => {
+                const count = allParseResult.rowsByCategory[cat].length;
+                const errCount = allParseResult.errorsByCategory[cat].length;
+                return (
+                  <div
+                    key={cat}
+                    className="rounded-lg bg-[#0B1120] border border-[#1F2D45] px-3 py-2.5"
+                  >
+                    <p className="font-mono text-xl font-bold text-[#E5C158] tabular-nums">
+                      {count}
+                    </p>
+                    <p className="text-xs text-slate-300 font-medium">{cat}</p>
+                    {errCount > 0 && (
+                      <p className="text-[11px] text-rose-400 mt-0.5 tabular-nums">
+                        {errCount} error
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              <div className="rounded-lg bg-[#0B1120] border border-emerald-500/35 px-3 py-2.5">
+                <p className="font-mono text-xl font-bold text-emerald-400 tabular-nums">
+                  {allParseResult.totalValidRows}
+                </p>
+                <p className="text-xs text-slate-300 font-medium">Total SKU Siap</p>
+                {allParseResult.totalErrors > 0 && (
+                  <p className="text-[11px] text-rose-400 mt-0.5 tabular-nums">
+                    {allParseResult.totalErrors} total error
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {allParseResult.totalErrors > 0 && (
+              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 p-3 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Ditemukan {allParseResult.totalErrors} baris bermasalah yang akan dilewati
+                  </span>
+                </div>
+                <div className="max-h-36 overflow-y-auto text-[11px] text-rose-200 space-y-1 font-mono">
+                  {[
+                    ...allParseResult.unmappedErrors,
+                    ...STOCK_OPNAME_CATEGORIES.flatMap((c) => allParseResult.errorsByCategory[c]),
+                  ]
+                    .slice(0, 40)
+                    .map((err, i) => (
+                      <div key={i}>
+                        Baris {err.rowNumber} [{err.column}]: {err.message}
+                      </div>
+                    ))}
+                </div>
+                {allParseResult.totalValidRows > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-rose-100 pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allAckErrors}
+                      onChange={(e) => setAllAckErrors(e.target.checked)}
+                    />
+                    <span>Lewati baris yang error dan lanjutkan impor baris valid</span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {isManager && allParseResult.totalValidRows > 0 && (
+              <label className="flex items-start gap-2.5 text-xs text-slate-300 rounded-lg bg-[#0B1120] border border-[#1F2D45] p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allReplaceBatch}
+                  onChange={(e) => setAllReplaceBatch(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Ganti seluruh data lama pada tanggal{' '}
+                  <strong className="text-slate-100 font-mono">{uploadDate}</strong> untuk
+                  departemen yang terdapat di dalam file ini.
+                </span>
+              </label>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#1F2D45]">
+              <button
+                type="button"
+                disabled={committingAllImport}
+                onClick={() => setAllParseResult(null)}
+                className={btnSecondaryClass}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={
+                  committingAllImport ||
+                  allParseResult.totalValidRows === 0 ||
+                  (allParseResult.totalErrors > 0 && !allAckErrors)
+                }
+                onClick={handleConfirmAllImport}
+                className={btnPrimaryClass}
+              >
+                <Upload className="w-4 h-4" />
+                <span>
+                  {committingAllImport
+                    ? 'Mengimpor...'
+                    : `Impor Semua Departemen (${allParseResult.totalValidRows})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

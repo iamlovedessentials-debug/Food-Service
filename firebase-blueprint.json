@@ -90,6 +90,7 @@
         "dailyBudget": { "type": "number" },
         "salesThisYear": { "type": "number" },
         "salesLastYear": { "type": "number" },
+        "salesLastMonth": { "type": "number" },
         "notes": { "type": "string", "maxLength": 500 },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "createdByName": { "type": "string", "maxLength": 120 },
@@ -109,7 +110,8 @@
         "linkedUserId": { "type": "string", "maxLength": 128 },
         "departmentSection": { "type": "string", "enum": ["Bread and Donut", "Cake", "Pastry", "Hot Food", "Food Service Management"] },
         "date": { "type": "string", "format": "date", "maxLength": 20 },
-        "shift": { "type": "string", "enum": ["Morning Shift", "Middle Shift", "Afternoon Shift", "Day Off", "Annual Leave"] },
+        "shift": { "type": "string", "enum": ["Morning Shift", "Middle Shift", "Afternoon Shift", "1 RTE", "2 RTE", "1 BAKE", "MIDDLE BAKE", "2 BAKE", "OP (OPENING)", "DUTY 1", "DUTY 2", "CL", "M CNS", "MCU", "Day Off", "Annual Leave"] },
+        "shiftTask": { "type": "string", "enum": ["", "OP (Opening)", "Duty 1", "Duty 2", "CL (Closing)", "M CNS"] },
         "notes": { "type": "string", "maxLength": 300 },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "isDemo": { "type": "boolean" }
